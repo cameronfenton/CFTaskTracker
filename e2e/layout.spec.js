@@ -18,7 +18,9 @@ async function signInForTest(page) {
     const tasks = await tasksResponse.json();
     const remaining = [];
     for (const task of tasks.items || []) {
-      if (task.title === 'Playwright Test Task') {
+      // Prefix match: the hub test renames the task mid-run, and the renamed
+      // leftover must still be cleaned up on the next run.
+      if (task.title.startsWith('Playwright Test Task')) {
         await fetch(`${base}/api/tasks/${task.id}`, { method: 'DELETE', credentials: 'include', headers: { 'X-Workspace-ID': String(workspaceId) } });
       } else {
         remaining.push(task);
@@ -47,7 +49,7 @@ test('should display the correct number of columns', async ({ page }) => {
   expect(columnCount).toBe(6);
 });
 
-test('creates a new task and verifies it appears in the Backlog column', async ({ page }) => {
+test('creates a task, opens the hub from a card click, and round-trips an edit', async ({ page }) => {
   await page.goto('/');
   await page.waitForSelector('[data-testid="task-board"]');
 
@@ -68,6 +70,46 @@ test('creates a new task and verifies it appears in the Backlog column', async (
   const backlogColumn = page.locator('[data-testid="kanban-column"]').nth(0);
   const createdCard = backlogColumn.locator('[data-testid="task-card"]').filter({ hasText: 'Playwright Test Task' });
   await expect(createdCard).toBeVisible();
+
+  // U1: a plain click on the card body (no drag) opens the task hub with the
+  // task's current values pre-filled into the editable fields.
+  await createdCard.locator('[data-testid="task-card-title"]').click();
+  const hub = page.getByTestId('task-details-modal');
+  await expect(hub).toBeVisible();
+  await expect(page.getByTestId('task-hub-title')).toHaveValue('Playwright Test Task');
+  await expect(page.getByTestId('task-hub-description')).toHaveValue('Created by Playwright');
+
+  // Edit several fields and save; the hub stays open showing the saved values.
+  await page.getByTestId('task-hub-title').fill('Playwright Test Task Edited');
+  await page.getByTestId('task-hub-priority').selectOption('High');
+  await page.getByTestId('task-hub-labels').fill('e2e, hub-test');
+  await page.getByTestId('task-hub-save').click();
+  await expect(page.getByTestId('toast')).toHaveText('Task updated');
+  await expect(page.getByTestId('task-hub-saved')).toBeVisible();
+  await expect(page.getByTestId('task-hub-save')).toBeDisabled();
+
+  // The edit round-trips through PUT /api/tasks/{id} (labels arrive sorted).
+  const persisted = await page.evaluate(async () => {
+    const base = 'http://localhost:5002';
+    const session = await (await fetch(`${base}/api/auth/me`, { credentials: 'include' })).json();
+    const headers = { 'X-Workspace-ID': String(session.activeWorkspaceId) };
+    const tasks = await (await fetch(`${base}/api/tasks?limit=200`, { credentials: 'include', headers })).json();
+    const task = (tasks.items || []).find((item) => item.title === 'Playwright Test Task Edited');
+    return task ? { priority: task.priority, labels: task.labels } : null;
+  });
+  expect(persisted).toEqual({ priority: 'High', labels: 'e2e,hub-test' });
+
+  // The board reflects the save too.
+  await expect(page.locator('[data-testid="task-card-title"]', { hasText: 'Playwright Test Task Edited' })).toBeVisible();
+
+  // Close the hub, then U2: 💬 reopens it scrolled to Comments with the
+  // textarea focused.
+  await page.keyboard.press('Escape');
+  await expect(hub).toBeHidden();
+  const editedCard = page.locator('[data-testid="task-card"]').filter({ hasText: 'Playwright Test Task Edited' });
+  await editedCard.getByTestId('task-card-comments').click();
+  await expect(hub).toBeVisible();
+  await expect(page.getByTestId('task-comment-input')).toBeFocused();
 });
 
 test('filters tasks by search query and priority', async ({ page }) => {

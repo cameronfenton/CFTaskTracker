@@ -243,6 +243,12 @@ export default function App() {
     return result;
   }, [tasks, query, priorityFilters, issueTypeFilter, sprintFilter, sortBy]);
 
+  // The task hub opens as { task, focusComment }: 💬 sets focusComment so the
+  // modal scrolls to Comments and focuses the textarea (U2 quick-comment).
+  const openTaskHub = useCallback((task, options = {}) => {
+    setOpenTask({ task, focusComment: Boolean(options.focusComment) });
+  }, []);
+
   const createTask = async (newTask) => {
     const payload = { ...newTask, ...(selectedProject ? { projectId: selectedProject } : {}) };
     try {
@@ -260,14 +266,19 @@ export default function App() {
     setTasks((current) => current.map((task) => task.id === updatedTask.id ? updatedTask : task));
     try {
       const payload = { ...updatedTask };
-      delete payload.labels;
+      // Board cards carry labels as a comma-joined string (TaskView shape); the
+      // PUT endpoint expects an array. The task hub saves a real array, which
+      // must survive to the wire.
+      if (typeof payload.labels === 'string') delete payload.labels;
       await apiFetch(`/api/tasks/${encodeURIComponent(updatedTask.id)}`, {
         workspaceId, method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
       });
       notify('Task updated');
+      return true;
     } catch (error) {
       if (originalTask) setTasks((current) => current.map((task) => task.id === updatedTask.id ? originalTask : task));
       notify(error.message || 'Could not update task.', 'error');
+      return false;
     }
   };
 
@@ -487,13 +498,13 @@ export default function App() {
           {(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
         </section>
 
-        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskDelete={deleteTask} onTaskOpen={setOpenTask} /></section>
+        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskDelete={deleteTask} onTaskOpen={openTaskHub} /></section>
         {nextCursor && <div className="load-more-wrap"><button type="button" className="button button-quiet" onClick={() => loadTasks(true, nextCursor)}>Load more tasks ({tasks.length} of {taskTotal})</button></div>}
         <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
       </section>
 
       {showForm && <ModalBackdrop onClose={() => setShowForm(false)}><TaskForm members={members} sprints={sprints} onCreate={createTask} onClose={() => setShowForm(false)} /></ModalBackdrop>}
-      {openTask && <ModalBackdrop onClose={() => setOpenTask(null)}><TaskDetailsModal task={openTask} workspaceId={workspaceId} apiRequest={apiFetch} apiBase={API_BASE} currentUserId={user?.id} canManageWorkspace={activeWorkspace?.role === 'owner' || activeWorkspace?.role === 'admin'} onClose={() => setOpenTask(null)} /></ModalBackdrop>}
+      {openTask && <ModalBackdrop onClose={() => setOpenTask(null)}><TaskDetailsModal task={openTask.task} focusComment={openTask.focusComment} members={members} sprints={sprints} onTaskUpdate={updateTask} workspaceId={workspaceId} apiRequest={apiFetch} apiBase={API_BASE} currentUserId={user?.id} canManageWorkspace={activeWorkspace?.role === 'owner' || activeWorkspace?.role === 'admin'} onClose={() => setOpenTask(null)} /></ModalBackdrop>}
       {showSprints && <ModalBackdrop onClose={() => setShowSprints(false)}><SprintModal sprints={sprints} workspaceId={workspaceId} apiRequest={apiFetch} onSprintsChanged={loadSprints} onClose={() => setShowSprints(false)} /></ModalBackdrop>}
       {showTeam && activeWorkspace && <WorkspaceMembersModal workspace={activeWorkspace} apiRequest={apiFetch} onClose={() => setShowTeam(false)} />}
       {showWorkspaceForm && <ModalBackdrop onClose={() => setShowWorkspaceForm(false)}><form className="task-form-modal workspace-create-modal" onSubmit={createWorkspace}><h2>Create a workspace</h2><label>Workspace name<input required minLength="2" maxLength="80" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Studio North" /></label>{workspaceError && <p role="alert">{workspaceError}</p>}<button type="submit">Create workspace</button><button type="button" onClick={() => setShowWorkspaceForm(false)}>Cancel</button></form></ModalBackdrop>}

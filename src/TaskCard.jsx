@@ -39,7 +39,7 @@ export default function TaskCard({ task, justMoved = false, onTaskUpdate, onTask
           {task.parentTaskId ? <span className="subtask-chip" data-testid="task-card-subtask-chip" title="This task is a subtask">↳ Subtask</span> : null}
         </div>
         <div className="task-card-actions">
-          <button className="icon-button task-comment-button" type="button" aria-label={`Open details and comments for ${task.title || 'task'}`} data-testid="task-card-comments" onClick={() => onTaskOpen?.(task)}><span aria-hidden="true">💬</span>{commentCount > 0 && <span className="comment-count">{commentCount}</span>}</button>
+          <button className="icon-button task-comment-button" type="button" aria-label={`Quick comment on ${task.title || 'task'}`} data-testid="task-card-comments" onClick={() => onTaskOpen?.(task, { focusComment: true })}><span aria-hidden="true">💬</span>{commentCount > 0 && <span className="comment-count">{commentCount}</span>}</button>
           <button className="icon-button task-delete-button" type="button" aria-label={`Delete ${task.title || 'task'}`} onClick={() => onTaskDelete?.(task)}>×</button>
         </div>
       </div>

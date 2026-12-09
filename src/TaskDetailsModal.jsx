@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { friendlyFetchError } from './requestError';
 
+// Mirrors KanbanBoard's columns and TaskForm's option lists — the hub edits the
+// same fields the board and create-form expose, with the same validation rules.
+const statusOptions = ['Backlog', 'Waiting for Development', 'In Progress', 'On Hold', 'Done Complete', 'Done Cancelled'];
+const priorityOptions = ['Lowest', 'Low', 'Medium', 'High', 'Highest', 'Urgent'];
+const issueTypeOptions = ['Task', 'Bug', 'Story', 'Epic'];
+
 const issueTypeClass = (issueType) => String(issueType || 'task').toLowerCase().replace(/\s+/g, '-');
 const priorityClass = (priority) => String(priority || 'medium').toLowerCase().replace(/\s+/g, '-');
-const taskLabels = (task) => String(task.labels || '').split(',').map((label) => label.trim()).filter(Boolean);
+// Case-insensitive key so label edits that only change case/spacing compare equal.
+const labelKey = (text) => String(text || '').split(',').map((label) => label.trim()).filter(Boolean).map((label) => label.toLowerCase()).join('|');
 const formatTimestamp = (value) => {
   if (!value) return '';
   const date = new Date(`${value.replace(' ', 'T')}Z`);
@@ -21,8 +28,32 @@ const activitySentence = (entry) => {
   if (entry.action === 'commented') return 'added a comment';
   return 'updated this task';
 };
+const isValidDueDate = (value) => {
+  if (!value) return true;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const date = new Date(value);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+};
+// Normalized snapshot of every editable field; the save button stays disabled
+// while the draft matches the baseline, and saving re-baselines to the new values.
+const deriveBaseline = (source) => ({
+  title: String(source.title || '').trim(),
+  description: String(source.description || '').trim(),
+  status: source.status || 'Backlog',
+  priority: source.priority || 'Medium',
+  issueType: source.issueType || 'Task',
+  assigneeId: source.assigneeId ? String(source.assigneeId) : '',
+  sprintId: source.sprintId ? String(source.sprintId) : '',
+  dueDate: source.dueDate || '',
+  labels: labelKey(source.labels),
+});
 
-const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserId, canManageWorkspace, onClose }) => {
+const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserId, canManageWorkspace, members = [], sprints = [], onTaskUpdate, focusComment = false, onClose }) => {
+  const [fields, setFields] = useState(() => ({ ...deriveBaseline(task), labels: String(task.labels || '') }));
+  const [baseline, setBaseline] = useState(() => deriveBaseline(task));
+  const [saving, setSaving] = useState(false);
+  const [savedFlash, setSavedFlash] = useState(false);
   const [comments, setComments] = useState([]);
   const [activity, setActivity] = useState([]);
   const [subtasks, setSubtasks] = useState([]);
@@ -32,6 +63,8 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
   const [submittingSubtask, setSubmittingSubtask] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const attachmentInput = useRef(null);
+  const commentsSectionRef = useRef(null);
+  const commentInputRef = useRef(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -53,6 +86,96 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
   }, [apiRequest, task.id, workspaceId]);
 
   useEffect(() => { loadDiscussion(); }, [loadDiscussion]);
+
+  // 💬 quick-comment shortcut (U2): scroll the Comments section into view and
+  // focus the textarea. preventScroll keeps the focus itself from jumping —
+  // the smooth scroll above does the moving. Honors reduced-motion.
+  useEffect(() => {
+    if (!focusComment) return undefined;
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    commentsSectionRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    commentInputRef.current?.focus({ preventScroll: true });
+    return undefined;
+  }, [focusComment]);
+
+  const updateField = (name, value) => {
+    setFields((current) => ({ ...current, [name]: value }));
+    setError('');
+  };
+
+  const parseLabels = () => {
+    const seen = new Set();
+    const labels = [];
+    for (const raw of fields.labels.split(',')) {
+      const label = raw.trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      if (label.length > 32) return null;
+      seen.add(key);
+      labels.push(label);
+      if (labels.length > 10) return null;
+    }
+    return labels;
+  };
+
+  const isDirty =
+    fields.title.trim() !== baseline.title
+    || fields.description.trim() !== baseline.description
+    || fields.status !== baseline.status
+    || fields.priority !== baseline.priority
+    || fields.issueType !== baseline.issueType
+    || fields.assigneeId !== baseline.assigneeId
+    || fields.sprintId !== baseline.sprintId
+    || fields.dueDate !== baseline.dueDate
+    || labelKey(fields.labels) !== baseline.labels;
+
+  const validateFields = () => {
+    if (!fields.title.trim()) return 'Title is required.';
+    if (!statusOptions.includes(fields.status)) return 'Please select a valid status.';
+    if (!priorityOptions.includes(fields.priority)) return 'Please select a valid priority.';
+    if (!issueTypeOptions.includes(fields.issueType)) return 'Please select a valid issue type.';
+    if (!isValidDueDate(fields.dueDate)) return 'Due date must be in YYYY-MM-DD format.';
+    if (!parseLabels()) return 'Labels must be unique, 32 characters or fewer, and at most 10 per task.';
+    return '';
+  };
+
+  // Saves through App's updateTask (PUT /api/tasks/{id}); explicit nulls clear
+  // dueDate/assigneeId/sprintId per the Phase-1 serde nullable fix. parentTaskId
+  // rides along unchanged from the task snapshot — the hub does not edit it.
+  const saveChanges = async () => {
+    if (!onTaskUpdate || saving) return;
+    const message = validateFields();
+    if (message) {
+      setError(message);
+      return;
+    }
+    setSaving(true);
+    const saved = await onTaskUpdate({
+      ...task,
+      title: fields.title.trim(),
+      description: fields.description.trim(),
+      status: fields.status,
+      priority: fields.priority,
+      issueType: fields.issueType,
+      dueDate: fields.dueDate || null,
+      assigneeId: fields.assigneeId ? Number(fields.assigneeId) : null,
+      sprintId: fields.sprintId ? Number(fields.sprintId) : null,
+      labels: parseLabels() || [],
+    });
+    setSaving(false);
+    // updateTask surfaces server errors as a toast and returns false; keep the
+    // draft intact so the user can retry without retyping.
+    if (saved === false) return;
+    const labels = parseLabels() || [];
+    const normalized = { ...fields, title: fields.title.trim(), description: fields.description.trim(), labels: labels.join(', ') };
+    setFields(normalized);
+    setBaseline(deriveBaseline(normalized));
+    setError('');
+    setSavedFlash(true);
+    window.setTimeout(() => setSavedFlash(false), 2200);
+    await loadDiscussion();
+  };
 
   const submitComment = async (event) => {
     event.preventDefault();
@@ -174,26 +297,60 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
     }
   };
 
-  const labels = taskLabels(task);
-
   return (
-    <div className="task-details-modal" data-testid="task-details-modal" role="dialog" aria-label={`Details for ${task.title || 'task'}`}>
+    <div className="task-details-modal task-hub" data-testid="task-details-modal" role="dialog" aria-label={`Task hub for ${fields.title || task.title || 'task'}`}>
       <div className="task-details-header">
-        <div className="task-details-heading">
-          <div className="task-details-badges">
-            <span className={`issue-badge issue-${issueTypeClass(task.issueType)}`}>{task.issueType || 'Task'}</span>
-            <span className={`priority-badge priority-${priorityClass(task.priority)}`}><span>{task.priority || 'Medium'}</span></span>
-          </div>
-          <h2 data-testid="task-details-title">{task.title || 'Untitled task'}</h2>
+        <div className="task-details-badges">
+          <span className={`issue-badge issue-${issueTypeClass(fields.issueType)}`}>{fields.issueType || 'Task'}</span>
+          <span className={`priority-badge priority-${priorityClass(fields.priority)}`}><span>{fields.priority || 'Medium'}</span></span>
         </div>
-        <button type="button" className="icon-button" aria-label="Close task details" data-testid="task-details-close" onClick={onClose}>×</button>
+        <button type="button" className="icon-button" aria-label="Close task hub" data-testid="task-details-close" onClick={onClose}>×</button>
       </div>
-      {task.description ? <p className="task-details-description" data-testid="task-details-description">{task.description}</p> : null}
-      {labels.length > 0 && (
-        <div className="task-labels" data-testid="task-details-labels">
-          {labels.map((label) => <span key={label} className="task-label">{label}</span>)}
+
+      <div className="task-hub-fields" data-testid="task-hub-fields">
+        <input className="task-hub-title" data-testid="task-hub-title" aria-label="Task title" placeholder="Task title" value={fields.title} onChange={(event) => updateField('title', event.target.value)} />
+        <textarea className="task-hub-description" data-testid="task-hub-description" aria-label="Task description" placeholder="Add a description…" maxLength={10000} value={fields.description} onChange={(event) => updateField('description', event.target.value)} />
+        <div className="task-hub-grid">
+          <label>Status
+            <select data-testid="task-hub-status" aria-label="Status" value={fields.status} onChange={(event) => updateField('status', event.target.value)}>
+              {statusOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+            </select>
+          </label>
+          <label>Priority
+            <select data-testid="task-hub-priority" aria-label="Priority" value={fields.priority} onChange={(event) => updateField('priority', event.target.value)}>
+              {priorityOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+            </select>
+          </label>
+          <label>Issue type
+            <select data-testid="task-hub-issue-type" aria-label="Issue type" value={fields.issueType} onChange={(event) => updateField('issueType', event.target.value)}>
+              {issueTypeOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+            </select>
+          </label>
+          <label>Assignee
+            <select data-testid="task-hub-assignee" aria-label="Assignee" value={fields.assigneeId} onChange={(event) => updateField('assigneeId', event.target.value)}>
+              <option value="">Unassigned</option>
+              {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+            </select>
+          </label>
+          <label>Sprint
+            <select data-testid="task-hub-sprint" aria-label="Sprint" value={fields.sprintId} onChange={(event) => updateField('sprintId', event.target.value)}>
+              <option value="">No sprint</option>
+              {sprints.map((sprint) => <option key={sprint.id} value={sprint.id}>{sprint.name}</option>)}
+            </select>
+          </label>
+          <label>Due date
+            <input type="date" data-testid="task-hub-due-date" aria-label="Due date" value={fields.dueDate} onChange={(event) => updateField('dueDate', event.target.value)} />
+          </label>
         </div>
-      )}
+        <label className="task-hub-labels">Labels
+          <input type="text" data-testid="task-hub-labels" aria-label="Labels (comma separated)" placeholder="Labels (comma separated)" value={fields.labels} onChange={(event) => updateField('labels', event.target.value)} />
+        </label>
+        <div className="task-hub-actions">
+          <button type="button" className="task-hub-save" data-testid="task-hub-save" disabled={!isDirty || saving} onClick={saveChanges}>{saving ? 'Saving…' : 'Save changes'}</button>
+          {savedFlash && <span className="task-hub-saved" role="status" data-testid="task-hub-saved">✓ Saved</span>}
+        </div>
+      </div>
+
       <section className="task-details-section">
         <h3>Subtasks</h3>
         <ul className="subtask-list" data-testid="task-subtask-list">
@@ -228,7 +385,7 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
           <button type="submit" data-testid="task-attachment-submit" disabled={uploadingAttachment}>{uploadingAttachment ? 'Uploading…' : 'Attach file'}</button>
         </form>
       </section>
-      <section className="task-details-section">
+      <section className="task-details-section" ref={commentsSectionRef}>
         <h3>Comments</h3>
         <ul className="comment-list" data-testid="task-comment-list">
           {comments.length ? comments.map((comment) => (
@@ -240,7 +397,7 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
           )) : <li className="task-details-empty">No comments yet.</li>}
         </ul>
         <form className="comment-form" data-testid="task-comment-form" onSubmit={submitComment}>
-          <textarea data-testid="task-comment-input" aria-label="Write a comment" placeholder="Write a comment…" maxLength={5000} value={draft} onChange={(event) => { setDraft(event.target.value); setError(''); }} />
+          <textarea ref={commentInputRef} data-testid="task-comment-input" aria-label="Write a comment" placeholder="Write a comment…" maxLength={5000} value={draft} onChange={(event) => { setDraft(event.target.value); setError(''); }} />
           <button type="submit" data-testid="task-comment-submit" disabled={submitting || !draft.trim()}>{submitting ? 'Posting…' : 'Post comment'}</button>
         </form>
       </section>

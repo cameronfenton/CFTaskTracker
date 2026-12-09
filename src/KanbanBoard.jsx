@@ -138,8 +138,14 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
         onTaskUpdate?.({ ...drag.task, status });
       }
     }
+    // A pointer interaction that never activated a drag (mouse/pen moved under
+    // the 4px threshold, or a touch tap before the long-press timer fired) is a
+    // click on the card body: open the task hub. Drags, long-presses, and
+    // swipe-scrolls never reach here with drag.active false.
+    const wasClick = !drag.active;
     clearDrag(drag);
     setDropTarget('');
+    if (wasClick) onTaskOpen?.(drag.task);
     if (!ghost) return;
     if (moved) {
       // Fade the ghost out where it was dropped; the real card lands in the
