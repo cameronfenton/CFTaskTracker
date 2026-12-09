@@ -379,9 +379,25 @@ export default function App() {
   };
 
   const clearFilters = () => { setQuery(''); setPriorityFilters([]); setIssueTypeFilter(''); setSprintFilter(''); setSortBy('none'); };
-  const progressCount = tasks.filter((task) => task.status === 'In Progress').length;
-  const doneCount = tasks.filter((task) => task.status === 'Done Complete').length;
   const activeWorkspace = workspaces.find((workspace) => workspace.id === workspaceId);
+  // Status-strip stats derive from visibleTasks so they always match the board.
+  const strip = useMemo(() => {
+    const now = new Date();
+    // Local-date string: toISOString() is UTC and would be off by one near midnight.
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const total = visibleTasks.length;
+    const done = visibleTasks.filter((task) => task.status === 'Done Complete').length;
+    const inProgress = visibleTasks.filter((task) => task.status === 'In Progress').length;
+    // YYYY-MM-DD strings compare lexicographically, so < is a safe date test.
+    const overdue = visibleTasks.filter((task) => task.dueDate && task.dueDate < today && task.status !== 'Done Complete' && task.status !== 'Done Cancelled').length;
+    const activeSprint = sprints.find((sprint) => sprint.status === 'active');
+    let sprintLabel = '';
+    if (activeSprint?.endsOn) {
+      const daysLeft = Math.round((new Date(`${activeSprint.endsOn}T00:00:00`) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+      sprintLabel = daysLeft === 0 ? `${activeSprint.name} · ends today` : daysLeft > 0 ? `${activeSprint.name} · ${daysLeft}d left` : `${activeSprint.name} · ${-daysLeft}d past end`;
+    }
+    return { total, done, percent: total ? Math.round((done / total) * 100) : 0, inProgress, overdue, sprintLabel };
+  }, [visibleTasks, sprints]);
 
   if (authStatus === 'checking') return <main className="auth-page"><div className="auth-loading">Opening your workspace…</div></main>;
   if (authStatus !== 'signedIn') return <AuthScreen onAuthenticate={acceptSession} apiRequest={apiFetch} inviteToken={inviteToken} resetToken={resetToken} theme={theme} />;
@@ -449,10 +465,17 @@ export default function App() {
       </header>
 
       <section className="workspace">
-        <div className="page-heading">
-          <div><p className="eyebrow">{activeWorkspace?.name || 'YOUR WORKSPACE'}</p><h1>Good work starts here.</h1><p className="page-subtitle">Plan, prioritize, and keep your projects moving.</p></div>
-          <section className="summary-cards" aria-label="Task summary"><div className="summary-card"><span>Workspace tasks</span><strong>{taskTotal}</strong></div><div className="summary-card"><span>In progress · loaded</span><strong>{progressCount}</strong></div><div className="summary-card"><span>Completed · loaded</span><strong>{doneCount}</strong></div></section>
-        </div>
+        <section className="status-strip" data-testid="status-strip" aria-label="Workspace status">
+          <div className="status-strip-scope">
+            <strong data-testid="status-strip-name">{activeWorkspace?.name || 'Your workspace'}</strong>
+            <span className="status-strip-loaded" data-testid="status-strip-loaded">{nextCursor ? `${tasks.length} of ${taskTotal} loaded` : `${taskTotal} task${taskTotal === 1 ? '' : 's'}`}</span>
+          </div>
+          <ul className="status-strip-stats">
+            <li><strong data-testid="status-strip-in-progress">{strip.inProgress}</strong> in progress</li>
+            <li className={strip.overdue > 0 ? 'is-alert' : ''}><strong data-testid="status-strip-overdue">{strip.overdue}</strong> overdue</li>
+            {strip.sprintLabel ? <li data-testid="status-strip-sprint">{strip.sprintLabel}</li> : null}
+          </ul>
+        </section>
 
         <section className="board-toolbar" aria-label="Board tools">
           <div className="search-field"><span aria-hidden="true">⌕</span><input data-testid="task-search" type="search" value={query} placeholder="Search loaded tasks..." aria-label="Search tasks" onChange={(event) => setQuery(event.target.value)} /></div>
@@ -460,6 +483,7 @@ export default function App() {
           <select className="sort-select" aria-label="Sort tasks by" value={sortBy} onChange={(event) => setSortBy(event.target.value)}><option value="none">Sort: Default</option><option value="dueDate">Due date</option><option value="priority">Priority</option><option value="created">Date created</option><option value="title">Title</option></select>
           <select className="issue-type-select" data-testid="issue-type-filters" aria-label="Filter by issue type" value={issueTypeFilter} onChange={(event) => setIssueTypeFilter(event.target.value)}><option value="">All types</option>{issueTypes.map((issueType) => <option key={issueType} value={issueType}>{issueType}</option>)}</select>
           <select className="issue-type-select" data-testid="sprint-filter" aria-label="Filter by sprint" value={sprintFilter} onChange={(event) => setSprintFilter(event.target.value)}><option value="">All sprints</option><option value="none">No sprint</option>{sprints.map((sprint) => <option key={sprint.id} value={String(sprint.id)}>{sprint.name}</option>)}</select>
+          <div className="toolbar-progress" data-testid="board-progress" title={`${strip.done} of ${strip.total} visible tasks complete`}><span className="toolbar-progress-bar" aria-hidden="true"><span style={{ width: `${strip.percent}%` }} /></span><span className="toolbar-progress-text">{strip.percent}% done</span></div>
           {(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
         </section>
 

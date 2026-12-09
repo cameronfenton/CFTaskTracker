@@ -170,11 +170,56 @@ test('keeps the header on a single row at laptop width', async ({ page }) => {
   const header = await page.locator('.app-header').boundingBox();
   const brand = await page.locator('.brand').boundingBox();
   const actions = await page.locator('.header-actions').boundingBox();
-  // One row = the header stays near its min-height and brand/actions overlap
-  // vertically instead of stacking on separate lines.
-  expect(header.height).toBeLessThan(72);
+  // One row = brand/actions overlap vertically instead of stacking on separate
+  // lines. The desktop nav (≥1024px) is intentionally taller than the old
+  // compact 64px header, so bound the height from both sides.
+  expect(header.height).toBeGreaterThan(72);
+  expect(header.height).toBeLessThan(96);
   expect(brand.y).toBeLessThan(actions.y + actions.height);
   expect(actions.y).toBeLessThan(brand.y + brand.height);
+});
+
+test('toolbar progress chip and status strip summarize the board', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForSelector('[data-testid="task-card"]');
+
+  // The completion chip in the board toolbar must match the status dropdowns
+  // rendered on the cards (both derive from the same filtered view).
+  const statuses = await page.$$eval('[data-testid="task-card"] .task-status-dropdown', (dropdowns) => dropdowns.map((dropdown) => dropdown.value));
+  const done = statuses.filter((status) => status === 'Done Complete').length;
+  await expect(page.getByTestId('board-progress')).toHaveText(`${Math.round((done / statuses.length) * 100)}% done`);
+
+  // Seeding one overdue task must raise the counter by exactly one, whatever
+  // else lives in the shared e2e workspace (delta, not an absolute count).
+  const overdueBefore = Number(await page.getByTestId('status-strip-overdue').innerText());
+  await page.evaluate(async () => {
+    const base = 'http://localhost:5002';
+    const session = await (await fetch(`${base}/api/auth/me`, { credentials: 'include' })).json();
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const dueDate = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
+    await fetch(`${base}/api/tasks`, {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-Workspace-ID': String(session.activeWorkspaceId) },
+      body: JSON.stringify({ title: 'Playwright Overdue Task', description: 'Seeded for the overdue counter', status: 'Backlog', priority: 'Medium', dueDate }),
+    });
+  });
+  await page.reload();
+  await page.waitForSelector('[data-testid="task-board"]');
+  await expect(page.getByTestId('status-strip-overdue')).toHaveText(String(overdueBefore + 1));
+
+  // Cleanup: remove every seeded overdue task so reruns stay deterministic.
+  await page.evaluate(async () => {
+    const base = 'http://localhost:5002';
+    const session = await (await fetch(`${base}/api/auth/me`, { credentials: 'include' })).json();
+    const headers = { 'X-Workspace-ID': String(session.activeWorkspaceId) };
+    const tasks = await (await fetch(`${base}/api/tasks?limit=200`, { credentials: 'include', headers })).json();
+    for (const task of tasks.items || []) {
+      if (task.title === 'Playwright Overdue Task') {
+        await fetch(`${base}/api/tasks/${task.id}`, { method: 'DELETE', credentials: 'include', headers });
+      }
+    }
+  });
 });
 
 test('moves a task with a touch long-press drag (mobile)', async ({ page }) => {

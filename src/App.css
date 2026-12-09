@@ -59,7 +59,7 @@
 .app-shell.theme-dark .task-card-footer { color: var(--body-muted); }
 .app-shell.theme-dark .task-status-dropdown { color: #c6dadd; border-color: #28505d; background-color: #0d2531; }
 .app-shell.theme-dark .task-status-dropdown option { color: var(--ink); background: var(--surface); }
-.app-shell.theme-dark .summary-card,
+.app-shell.theme-dark .status-strip,
 .app-shell.theme-dark .board-toolbar { border-color: var(--line); }
 .app-shell.theme-dark .modal-backdrop { background: rgba(3, 6, 14, .72); }
 .app-shell.theme-dark .task-form-modal,
@@ -228,6 +228,21 @@
 .header-actions select { max-width: 170px; }
 .header-actions select[data-testid="project-select"] { max-width: 130px; }
 .header-actions .theme-toggle { width: 34px; min-width: 34px; padding: 0; }
+/* Desktop (≥1024px): a taller, roomier nav — the compact metrics above stay
+   the base for tablet/mobile. Placed before the ≤1366 collapse so the Sign
+   out icon-only rule still wins at laptop widths. */
+@media (min-width: 1024px) {
+  .app-header { min-height: 80px; padding: 12px clamp(14px, 2vw, 32px); gap: 10px 14px; }
+  .brand-mark { width: 38px; height: 38px; font-size: 12px; }
+  .brand strong { font-size: 17px; }
+  .brand small { font-size: 10.5px; }
+  /* Widths stay tight (base 6px gap, 8px padding): the one-row guarantee at
+     1280 leaves ~40px of slack even with the project rename/delete buttons. */
+  .header-actions .button { min-height: 38px; padding: 0 8px; font-size: 12.5px; }
+  .header-actions .project-select-wrap select { height: 38px; }
+  .header-actions .theme-toggle { width: 38px; min-width: 38px; }
+  .header-actions .notification-bell { width: 38px; height: 38px; }
+}
 /* Below laptop-narrow widths the Sign out label collapses to the same ↪ icon
    the mobile header uses (the button keeps a title tooltip + aria-label). */
 @media (max-width: 1366px) {
@@ -244,16 +259,20 @@
 .button-primary:hover { background: #06666a; transform: translateY(-1px); }
 .button-primary span { margin-right: 5px; font-size: 18px; vertical-align: -1px; }
 .workspace { max-width: 1600px; margin: 0 auto; padding: 46px clamp(20px, 4vw, 64px) 64px; }
-.page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 32px; margin-bottom: 32px; }
+/* Thin status strip: replaces the old "Good work starts here." heading and
+   summary cards so the board sits higher on the page. Stats are scoped to the
+   filtered/loaded view (visibleTasks) so they always match the columns. */
 .eyebrow { margin: 0 0 9px; color: #b9584d; font-size: 10px; font-weight: 700; letter-spacing: .16em; }
 h1, h2, h3, p { margin-top: 0; }
 h1 { margin-bottom: 8px; font: 800 clamp(27px, 3vw, 35px)/1.2 'Manrope', sans-serif; letter-spacing: -.055em; }
-.page-subtitle { margin: 0; color: var(--muted); font-size: 14px; }
-.summary-cards { display: flex; gap: 11px; }
-.summary-card { min-width: 112px; padding: 13px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
-.summary-card span, .summary-card strong { display: block; }
-.summary-card span { color: var(--muted); font-size: 11px; }
-.summary-card strong { margin-top: 4px; font: 700 21px 'Manrope', sans-serif; }
+.status-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px 18px; flex-wrap: wrap; min-height: 48px; margin-bottom: 18px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
+.status-strip-scope { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.status-strip-scope strong { overflow: hidden; font: 800 14px 'Manrope', sans-serif; text-overflow: ellipsis; white-space: nowrap; }
+.status-strip-loaded { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.status-strip-stats { display: flex; align-items: center; gap: 14px; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.status-strip-stats strong { color: var(--ink); font-size: 13px; }
+.status-strip-stats li.is-alert strong { color: #c64f5b; }
+.theme-dark .status-strip-stats li.is-alert strong { color: #ff9aa2; }
 .board-toolbar { display: flex; align-items: center; gap: 10px; min-height: 64px; margin-bottom: 18px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
 .search-field { display: flex; align-items: center; gap: 8px; width: 230px; height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; color: #9aa2b2; background: #fbfcfe; }
 .search-field > span { font-size: 22px; }
@@ -262,6 +281,12 @@ h1 { margin-bottom: 8px; font: 800 clamp(27px, 3vw, 35px)/1.2 'Manrope', sans-se
 .priority-filters { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; margin: 0; padding: 0; border: 0; }
 .filter-chip { min-height: 32px; padding: 0 10px; border: 1px solid transparent; border-radius: 8px; color: #707a8f; background: transparent; font-size: 11px; font-weight: 600; }
 .filter-chip:hover { color: var(--accent); background: #edf7f4; }
+/* Compact completion chip in the board toolbar: the progress bar reads as part
+   of the search/filter row because it summarizes the *filtered* view. */
+.toolbar-progress { display: flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); background: var(--input-surface); }
+.toolbar-progress-bar { display: block; width: 64px; height: 5px; overflow: hidden; border-radius: 999px; background: var(--subtle-surface); }
+.toolbar-progress-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.toolbar-progress-text { font-size: 11px; font-weight: 700; white-space: nowrap; }
 .filter-chip.is-active { color: var(--accent); border-color: #dedbff; background: var(--accent-soft); }
 .sort-select { height: 38px; margin-left: auto; font-size: 12px; }
 .clear-filters { min-height: 38px; padding: 0 9px; font-size: 12px; }
@@ -472,7 +497,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .app-shell.theme-dark .burndown-tooltip { box-shadow: 0 8px 20px rgba(0, 0, 0, .3); }
 
 @media (max-width: 1100px) {
-  .page-heading { align-items: flex-start; flex-direction: column; }
   .board-toolbar { flex-wrap: wrap; }
   .priority-filters { order: 3; flex-basis: 100%; flex-wrap: wrap; }
   .kanban-board { grid-template-columns: repeat(3, minmax(0, 1fr)); min-width: 0; }
@@ -497,10 +521,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .header-actions .button-primary { padding: 0 9px; }
   .button { padding: 0 11px; font-size: 12px; }
   .workspace { padding: 30px 16px 44px; }
-  .summary-cards { width: 100%; gap: 7px; }
-  .summary-card { min-width: 0; flex: 1; padding: 11px; }
-  .summary-card span { font-size: 10px; }
-  .summary-card strong { font-size: 18px; }
+  .status-strip { gap: 8px 12px; padding: 10px 12px; }
+  .toolbar-progress { flex-basis: 100%; }
   .board-toolbar { gap: 8px; padding: 9px; }
   .search-field { width: 100%; }
   .sort-select { flex: 1; }
