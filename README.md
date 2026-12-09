@@ -55,12 +55,13 @@ The importer reads SQLite without modifying it and preserves users, credentials,
 - Added projects with create/rename/delete from the board header and board filtering by project.
 - Added task comments, per-field activity history, subtasks with epic rollup progress, and sprints with a burndown chart (remaining vs. ideal, hover tooltip, accessible table view) plus a board sprint filter.
 - Added personal access tokens for API authentication and optional SMTP delivery for workspace invitations.
+- Added self-service password reset (single-use emailed reset links through the same optional SMTP settings, session invalidation on completion), CSV/JSON task export, task attachments with on-disk storage and size limits, and in-app notifications for assignments, comments, and @mentions.
 
 ### Current checkpoint and remaining work
 
-Version 0.2.0 is tagged locally as the first public release (v0.1.0 was never tagged). The full verification suite passed on 2026-12-09: frontend lint and build, `cargo fmt` and `clippy -D warnings`, backend tests (3/3 against PostgreSQL), and the Playwright suite (7/7, including sprint-burndown end-to-end coverage).
+Version 0.2.0 is tagged locally as the first public release (v0.1.0 was never tagged). Four features have landed since the tag and are recorded under `Unreleased` in the changelog: password reset, task export, attachments, and notifications. The full verification suite passed on 2026-12-09 against this state: frontend lint and build, `cargo fmt` and `clippy -D warnings`, backend tests (7/7 against PostgreSQL), a dedicated API smoke pass for the four features, and the Playwright suite (7/7, including sprint-burndown end-to-end coverage).
 
-Before a public production deployment, set `VITE_GITHUB_REPOSITORY_URL` to the real repository URL, configure PostgreSQL backups and restore procedures, and decide on email delivery for account recovery (no password-reset flow exists yet; invitations already support optional SMTP). Use a shared rate limiter before relying on request limits across multiple API instances. See [OPERATIONS.md](OPERATIONS.md) for deployment notes.
+Before a public production deployment, set `VITE_GITHUB_REPOSITORY_URL` to the real repository URL, configure PostgreSQL backups and restore procedures, and set `SMTP_HOST` so password-reset and invitation emails are actually delivered (both flows work without SMTP but only report `emailSent: false` / log the link). Use a shared rate limiter before relying on request limits across multiple API instances. See [OPERATIONS.md](OPERATIONS.md) for deployment notes.
 
 ## Useful commands
 

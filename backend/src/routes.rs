@@ -2481,6 +2481,21 @@ async fn delete_task(
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    // The foreign keys cascade-delete attachment rows (and subtasks) with the
+    // task, but the files on disk would be orphaned — collect their names first.
+    let stored_names: Vec<String> = sqlx::query_scalar(
+        "WITH RECURSIVE task_tree AS (
+             SELECT id FROM tasks WHERE id = $1 AND workspace_id = $2
+             UNION ALL
+             SELECT child.id FROM tasks child JOIN task_tree parent ON child.parent_task_id = parent.id
+         )
+         SELECT a.stored_name FROM task_attachments a
+         WHERE a.task_id IN (SELECT id FROM task_tree)",
+    )
+    .bind(task_id)
+    .bind(workspace.id)
+    .fetch_all(&state.pool)
+    .await?;
     let result = sqlx::query("DELETE FROM tasks WHERE id = $1 AND workspace_id = $2")
         .bind(task_id)
         .bind(workspace.id)
@@ -2488,6 +2503,20 @@ async fn delete_task(
         .await?;
     if result.rows_affected() == 0 {
         return Err(ApiError::not_found("Task not found."));
+    }
+    let directory = std::path::Path::new(&state.settings.attachments_dir);
+    for stored_name in stored_names {
+        match tokio::fs::remove_file(directory.join(&stored_name)).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    stored_name = %stored_name,
+                    "attachment file could not be removed after task delete"
+                );
+            }
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
