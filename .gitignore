@@ -20,6 +20,10 @@
 *.sqlite-*
 *.sqlite3
 
+# Task attachment files (user-uploaded content never gets committed)
+/attachments/
+/backend/attachments/
+
 # Logs, editor files, and temporary work copies
 *.log
 npm-debug.log*

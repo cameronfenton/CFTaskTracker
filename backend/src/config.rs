@@ -20,6 +20,11 @@ pub struct Settings {
     pub production: bool,
     pub trust_proxy: bool,
     pub smtp: Option<SmtpSettings>,
+    /// Directory task attachment files are stored in (relative to the API's
+    /// working directory unless an absolute path is configured).
+    pub attachments_dir: String,
+    /// Largest accepted attachment, in bytes.
+    pub attachment_max_bytes: usize,
 }
 
 impl Settings {
@@ -75,6 +80,25 @@ impl Settings {
             None => None,
         };
 
+        let attachments_dir = env::var("ATTACHMENTS_DIR")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "attachments".to_owned());
+        let attachment_max_bytes = env::var("ATTACHMENT_MAX_BYTES")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<usize>()
+                    .context("ATTACHMENT_MAX_BYTES must be a positive number of bytes")
+            })
+            .transpose()?
+            .unwrap_or(10 * 1024 * 1024);
+        if attachment_max_bytes == 0 {
+            anyhow::bail!("ATTACHMENT_MAX_BYTES must be a positive number of bytes");
+        }
+
         Ok(Self {
             port,
             database_url,
@@ -82,6 +106,8 @@ impl Settings {
             production,
             trust_proxy,
             smtp,
+            attachments_dir,
+            attachment_max_bytes,
         })
     }
 }

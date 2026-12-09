@@ -6,7 +6,7 @@ use std::{
 use anyhow::Context;
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, Extension, Path, Query, Request, State},
+    extract::{ConnectInfo, Extension, Multipart, Path, Query, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -112,6 +112,27 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         .route("/api/tasks/{id}/activity", get(list_task_activity))
         .route("/api/tasks/{id}/subtasks", get(list_task_subtasks))
         .route("/api/export/tasks", get(export_tasks))
+        .merge(
+            Router::new()
+                .route(
+                    "/api/tasks/{id}/attachments",
+                    get(list_task_attachments).post(upload_task_attachment),
+                )
+                .route(
+                    "/api/tasks/{id}/attachments/{attachment_id}",
+                    delete(delete_task_attachment),
+                )
+                .route(
+                    "/api/tasks/{id}/attachments/{attachment_id}/download",
+                    get(download_task_attachment),
+                )
+                // Attachment uploads are the one endpoint allowed past the
+                // global 1 MiB body limit; this raises the limit (plus
+                // multipart overhead) for just these routes.
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    state.settings.attachment_max_bytes + 65_536,
+                )),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
@@ -274,6 +295,35 @@ mod tests {
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(csv_field("line\nbreak"), "\"line\nbreak\"");
         assert_eq!(csv_field("tab\tinside"), "tab\tinside");
+    }
+
+    #[test]
+    fn attachment_filenames_are_sanitized() {
+        use super::{attachment_extension, sanitize_attachment_filename};
+        // Directory parts are stripped (browsers may send full paths).
+        assert_eq!(sanitize_attachment_filename(r"C:\Users\me\report.pdf"), "report.pdf");
+        assert_eq!(sanitize_attachment_filename("/tmp/data.csv"), "data.csv");
+        // Control characters are removed.
+        assert_eq!(sanitize_attachment_filename("na\u{7}me.txt"), "name.txt");
+        // Empty/garbage names fall back to a generic label.
+        assert_eq!(sanitize_attachment_filename(""), "attachment");
+        assert_eq!(sanitize_attachment_filename("   \u{1}\u{2}  "), "attachment");
+        // Extensions are reduced to safe lowercase alphanumerics, max 10 chars.
+        assert_eq!(attachment_extension("photo.PNG"), "png");
+        assert_eq!(attachment_extension("archive.tar.gz"), "gz");
+        assert_eq!(attachment_extension("no-extension"), "bin");
+        assert_eq!(attachment_extension("file.withered$ymbols"), "witheredym");
+        assert_eq!(attachment_extension("way-long-extension-name"), "bin");
+        assert_eq!(attachment_extension("file.verylongextension"), "verylongex");
+    }
+
+    #[test]
+    fn percent_encoding_keeps_unreserved_and_escapes_the_rest() {
+        use super::percent_encode;
+        assert_eq!(percent_encode("report-2026.csv"), "report-2026.csv");
+        assert_eq!(percent_encode("a b&c=d"), "a%20b%26c%3Dd");
+        assert_eq!(percent_encode("café.pdf"), "caf%C3%A9.pdf");
+        assert_eq!(percent_encode("日本.xlsx"), "%E6%97%A5%E6%9C%AC.xlsx");
     }
 }
 
@@ -1735,6 +1785,7 @@ struct TaskView {
     assignee_name: Option<String>,
     labels: String,
     comment_count: i64,
+    attachment_count: i64,
     parent_task_id: Option<i64>,
     subtask_count: i64,
     subtask_done_count: i64,
@@ -1746,6 +1797,7 @@ const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '')
          u.display_name AS assignee_name,
          COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels,
          (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.id) AS comment_count,
+         (SELECT COUNT(*) FROM task_attachments ta WHERE ta.task_id = t.id) AS attachment_count,
          t.parent_task_id,
          (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id) AS subtask_count,
          (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id AND c.status = 'Done Complete') AS subtask_done_count,
@@ -2627,6 +2679,310 @@ async fn export_tasks(
             ),
         ],
         csv,
+    )
+        .into_response())
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentView {
+    id: i64,
+    task_id: i64,
+    original_filename: String,
+    content_type: String,
+    size_bytes: i64,
+    uploader_id: i64,
+    uploader_name: String,
+    created_at: String,
+}
+
+#[derive(FromRow)]
+struct AttachmentRecord {
+    uploader_id: i64,
+    stored_name: String,
+    original_filename: String,
+    content_type: String,
+}
+
+const ATTACHMENT_SELECT_SQL: &str = "SELECT a.id, a.task_id, a.original_filename, a.content_type, a.size_bytes, a.uploader_id, u.display_name AS uploader_name, a.created_at
+         FROM task_attachments a JOIN users u ON u.id = a.uploader_id";
+
+/// Keeps only the file name (no directory parts), strips control characters,
+/// and caps the length; falls back to a generic name when nothing survives.
+fn sanitize_attachment_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("attachment");
+    let cleaned: String = base.chars().filter(|character| !character.is_control()).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return "attachment".to_owned();
+    }
+    truncate_activity_text(trimmed, 200)
+}
+
+/// Extracts a safe file extension (alphanumeric, lowercased, max 10 chars).
+fn attachment_extension(filename: &str) -> String {
+    let extension = filename
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .unwrap_or_default();
+    let cleaned: String = extension
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .take(10)
+        .collect();
+    if cleaned.is_empty() {
+        "bin".to_owned()
+    } else {
+        cleaned.to_lowercase()
+    }
+}
+
+/// RFC 5987 percent-encoding for the `filename*` parameter of Content-Disposition.
+fn percent_encode(input: &str) -> String {
+    let mut encoded = String::new();
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+async fn list_task_attachments(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AttachmentView>>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    let attachments = sqlx::query_as::<_, AttachmentView>(&format!(
+        "{ATTACHMENT_SELECT_SQL} WHERE a.task_id = $1 ORDER BY a.id"
+    ))
+    .bind(task_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(attachments))
+}
+
+async fn upload_task_attachment(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Result<(StatusCode, Json<AttachmentView>), ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    let max_bytes = state.settings.attachment_max_bytes;
+
+    // One file per request: the first field named "file" wins.
+    let mut upload: Option<(String, Vec<u8>, String)> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| ApiError::bad_request("Invalid multipart upload."))?
+    {
+        if field.name() != Some("file") {
+            continue;
+        }
+        let original_filename =
+            sanitize_attachment_filename(field.file_name().unwrap_or("attachment"));
+        let content_type = field
+            .content_type()
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut field = field;
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    bytes.extend_from_slice(&chunk);
+                    if bytes.len() > max_bytes {
+                        return Err(ApiError::new(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "This attachment exceeds the configured size limit.",
+                        ));
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    return Err(ApiError::bad_request(
+                        "Could not read the uploaded file.",
+                    ));
+                }
+            }
+        }
+        upload = Some((original_filename, bytes, content_type));
+        break;
+    }
+    let Some((original_filename, bytes, content_type)) = upload else {
+        return Err(ApiError::bad_request("Choose a file to upload."));
+    };
+
+    let mut random_bytes = [0_u8; 8];
+    rand::rngs::OsRng.fill_bytes(&mut random_bytes);
+    let stored_name = format!(
+        "{}-{}.{}",
+        auth::now_ms(),
+        hex::encode(random_bytes),
+        attachment_extension(&original_filename)
+    );
+    let directory = std::path::Path::new(&state.settings.attachments_dir);
+    tokio::fs::create_dir_all(directory)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "attachment directory could not be created");
+            ApiError::internal()
+        })?;
+    let path = directory.join(&stored_name);
+    tokio::fs::write(&path, &bytes)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "attachment file could not be written");
+            ApiError::internal()
+        })?;
+
+    let inserted = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO task_attachments (task_id, workspace_id, uploader_id, original_filename, stored_name, content_type, size_bytes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    )
+    .bind(task_id)
+    .bind(workspace.id)
+    .bind(user.id)
+    .bind(&original_filename)
+    .bind(&stored_name)
+    .bind(&content_type)
+    .bind(bytes.len() as i64)
+    .fetch_one(&state.pool)
+    .await;
+    let attachment_id = match inserted {
+        Ok(id) => id,
+        Err(error) => {
+            // Do not leave an orphaned file behind when the row cannot be stored.
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(ApiError::from(error));
+        }
+    };
+    sqlx::query(
+        "INSERT INTO task_activity (task_id, workspace_id, actor_id, action, detail)
+         VALUES ($1, $2, $3, 'updated', $4)",
+    )
+    .bind(task_id)
+    .bind(workspace.id)
+    .bind(user.id)
+    .bind(format!("Attached \"{original_filename}\""))
+    .execute(&state.pool)
+    .await?;
+
+    let attachment = sqlx::query_as::<_, AttachmentView>(&format!(
+        "{ATTACHMENT_SELECT_SQL} WHERE a.id = $1"
+    ))
+    .bind(attachment_id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(attachment)))
+}
+
+async fn delete_task_attachment(
+    Path((task_id, attachment_id)): Path<(i64, i64)>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    let attachment = sqlx::query_as::<_, AttachmentRecord>(
+        "SELECT uploader_id, stored_name, original_filename, content_type
+         FROM task_attachments WHERE id = $1 AND task_id = $2 AND workspace_id = $3",
+    )
+    .bind(attachment_id)
+    .bind(task_id)
+    .bind(workspace.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Attachment not found."))?;
+    // Uploaders may remove their own files; anyone else needs workspace admin.
+    if attachment.uploader_id != user.id {
+        require_admin(&workspace)?;
+    }
+    sqlx::query("DELETE FROM task_attachments WHERE id = $1")
+        .bind(attachment_id)
+        .execute(&state.pool)
+        .await?;
+    let path = std::path::Path::new(&state.settings.attachments_dir).join(&attachment.stored_name);
+    if let Err(error) = tokio::fs::remove_file(&path).await {
+        tracing::warn!(error = %error, "attachment file could not be removed from disk");
+    }
+    sqlx::query(
+        "INSERT INTO task_activity (task_id, workspace_id, actor_id, action, detail)
+         VALUES ($1, $2, $3, 'updated', $4)",
+    )
+    .bind(task_id)
+    .bind(workspace.id)
+    .bind(user.id)
+    .bind(format!(
+        "Removed attachment \"{}\"",
+        truncate_activity_text(&attachment.original_filename, 180)
+    ))
+    .execute(&state.pool)
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn download_task_attachment(
+    Path((task_id, attachment_id)): Path<(i64, i64)>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    let attachment = sqlx::query_as::<_, AttachmentRecord>(
+        "SELECT uploader_id, stored_name, original_filename, content_type
+         FROM task_attachments WHERE id = $1 AND task_id = $2 AND workspace_id = $3",
+    )
+    .bind(attachment_id)
+    .bind(task_id)
+    .bind(workspace.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Attachment not found."))?;
+    let path =
+        std::path::Path::new(&state.settings.attachments_dir).join(&attachment.stored_name);
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, path = %path.display(), "attachment file could not be read");
+            ApiError::not_found("This attachment file is missing from storage.")
+        })?;
+    // An ASCII fallback keeps old clients happy; filename* carries the real name.
+    let ascii_fallback: String = attachment
+        .original_filename
+        .chars()
+        .map(|character| {
+            if character.is_ascii_graphic() || character == ' ' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let disposition = format!(
+        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+        ascii_fallback,
+        percent_encode(&attachment.original_filename)
+    );
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, attachment.content_type.as_str()),
+            (header::CONTENT_DISPOSITION, disposition.as_str()),
+        ],
+        bytes,
     )
         .into_response())
 }

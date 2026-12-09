@@ -339,9 +339,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .subtask-form input { flex: 1; min-width: 0; height: 36px; padding: 0 11px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: #fbfcfe; font-family: inherit; font-size: 12.5px; }
 .subtask-form button { min-height: 36px; padding: 0 13px; border: 1px solid var(--accent); border-radius: 8px; color: #fff; background: var(--accent); font-size: 12px; font-weight: 600; }
 .subtask-form button:disabled { opacity: .55; }
+.attachment-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.attachment-item { display: flex; flex-wrap: wrap; gap: 5px; align-items: baseline; padding: 8px 11px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcfe; }
+.attachment-item.task-details-empty { border: 1px dashed var(--line); background: transparent; }
+.attachment-name { padding: 0; border: none; color: var(--accent); background: none; font-size: 12px; font-weight: 700; text-align: left; text-decoration: underline; overflow-wrap: anywhere; cursor: pointer; }
+.attachment-delete { margin-left: auto; }
+.attachment-form { display: flex; gap: 8px; align-items: center; margin-top: 9px; }
+.attachment-form input[type="file"] { flex: 1; min-width: 0; padding: 6px 9px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: #fbfcfe; font-family: inherit; font-size: 11.5px; }
+.attachment-form button { min-height: 36px; padding: 0 13px; border: 1px solid var(--accent); border-radius: 8px; color: #fff; background: var(--accent); font-size: 12px; font-weight: 600; }
+.attachment-form button:disabled { opacity: .55; }
 .app-shell.theme-dark .subtask-list li { background: var(--input-surface); }
 .app-shell.theme-dark .subtask-form input { color: var(--ink); border-color: var(--line); background: var(--input-surface); }
 .app-shell.theme-dark .subtask-form button { color: #09202a; border-color: #ff8275; background: #ff8275; }
+.app-shell.theme-dark .attachment-item { border-color: var(--line); background: var(--input-surface); }
+.app-shell.theme-dark .attachment-form input[type="file"] { color: var(--ink); border-color: var(--line); background: var(--input-surface); }
 .app-shell.theme-dark .task-details-modal { color: var(--ink); border-color: var(--line); background: var(--surface); }
 .app-shell.theme-dark .task-details-section h3 { color: #8fa0b5; }
 .app-shell.theme-dark .task-details-description,

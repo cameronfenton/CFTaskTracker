@@ -397,7 +397,7 @@ export default function App() {
       </section>
 
       {showForm && <div className="modal-backdrop"><TaskForm members={members} sprints={sprints} onCreate={createTask} onClose={() => setShowForm(false)} /></div>}
-      {openTask && <div className="modal-backdrop"><TaskDetailsModal task={openTask} workspaceId={workspaceId} apiRequest={apiFetch} onClose={() => setOpenTask(null)} /></div>}
+      {openTask && <div className="modal-backdrop"><TaskDetailsModal task={openTask} workspaceId={workspaceId} apiRequest={apiFetch} apiBase={API_BASE} currentUserId={user?.id} canManageWorkspace={activeWorkspace?.role === 'owner' || activeWorkspace?.role === 'admin'} onClose={() => setOpenTask(null)} /></div>}
       {showSprints && <div className="modal-backdrop"><SprintModal sprints={sprints} workspaceId={workspaceId} apiRequest={apiFetch} onSprintsChanged={loadSprints} onClose={() => setShowSprints(false)} /></div>}
       {showTeam && activeWorkspace && <WorkspaceMembersModal workspace={activeWorkspace} apiRequest={apiFetch} onClose={() => setShowTeam(false)} />}
       {showWorkspaceForm && <div className="modal-backdrop"><form className="task-form-modal workspace-create-modal" onSubmit={createWorkspace}><h2>Create a workspace</h2><label>Workspace name<input required minLength="2" maxLength="80" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Studio North" /></label>{workspaceError && <p role="alert">{workspaceError}</p>}<button type="submit">Create workspace</button><button type="button" onClick={() => setShowWorkspaceForm(false)}>Cancel</button></form></div>}
