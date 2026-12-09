@@ -4,6 +4,10 @@ User-facing changes are recorded here. This project follows Semantic Versioning:
 
 ## Unreleased
 
+- Added projects: create, rename, and delete projects from the board header, filter the board by project, and link tasks to a project (deleting a project keeps its tasks). API: `GET/POST /api/projects` and `PUT/DELETE /api/projects/{id}`.
+- Added task comments: open a task from its card to read and post comments (up to 5,000 characters each), with the comment count shown on the card. API: `GET/POST /api/tasks/{id}/comments`.
+- Added task activity history: creation, field-by-field update diffs (title, status, priority, due date, issue type, assignee, labels, description), and comments are recorded per task and listed in the task details modal. API: `GET /api/tasks/{id}/activity`. Task responses now include `commentCount`.
+- Made the Playwright board layout specs idempotent: stale test tasks are cleaned up before each test and the Backlog column is always seeded.
 - Added task assignees: tasks can be assigned to any workspace member, shown as an avatar on the card (fixes the assignee circle that never rendered).
 - Added issue types (Task, Bug, Story, Epic) with color-coded badges on cards, a selector in the create-task form, and an issue-type filter on the board toolbar.
 - Added labels: up to 10 per task (32 characters max, case-insensitive dedupe), comma-separated input in the create form, chip display on cards, and label/assignee/issue-type coverage in board search.

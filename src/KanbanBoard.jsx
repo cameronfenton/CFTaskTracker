@@ -10,7 +10,7 @@ const columns = [
   { title: 'Done Cancelled', status: 'Done Cancelled', marker: '06' },
 ];
 
-export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete }) {
+export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, onTaskOpen }) {
   const [dropTarget, setDropTarget] = useState('');
   const pointerDrag = useRef(null);
 
@@ -62,6 +62,7 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete }) 
                   task={task}
                   onTaskUpdate={onTaskUpdate}
                   onTaskDelete={onTaskDelete}
+                  onTaskOpen={onTaskOpen}
                   onPointerDragStart={(event) => handlePointerDragStart(event, task)}
                   onPointerDragMove={handlePointerDragMove}
                   onPointerDragEnd={handlePointerDragEnd}

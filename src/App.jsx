@@ -3,6 +3,7 @@ import './App.css';
 import AuthScreen from './AuthScreen';
 import KanbanBoard from './KanbanBoard';
 import TaskForm from './TaskForm';
+import TaskDetailsModal from './TaskDetailsModal';
 import WorkspaceMembersModal from './WorkspaceMembersModal';
 
 const API_BASE = import.meta.env.VITE_API_BASE || (import.meta.env.PROD ? window.location.origin : 'http://localhost:5002');
@@ -46,10 +47,17 @@ export default function App() {
   const [issueTypeFilter, setIssueTypeFilter] = useState('');
   const [sortBy, setSortBy] = useState('none');
   const [showForm, setShowForm] = useState(false);
+  const [openTask, setOpenTask] = useState(null);
   const [showTeam, setShowTeam] = useState(false);
   const [showWorkspaceForm, setShowWorkspaceForm] = useState(false);
   const [workspaceName, setWorkspaceName] = useState('');
   const [workspaceError, setWorkspaceError] = useState('');
+  const [projects, setProjects] = useState([]);
+  const [showProjectForm, setShowProjectForm] = useState(false);
+  const [projectFormId, setProjectFormId] = useState(null);
+  const [projectName, setProjectName] = useState('');
+  const [projectDescription, setProjectDescription] = useState('');
+  const [projectError, setProjectError] = useState('');
   const [toast, setToast] = useState(null);
   const [theme, setTheme] = useState(() => {
     try { return localStorage.getItem('cftasktracker-theme') || 'light'; } catch { return 'light'; }
@@ -117,6 +125,18 @@ export default function App() {
     }
   }, [workspaceId, notify]);
 
+  const loadProjects = useCallback(async () => {
+    if (!workspaceId) return;
+    try {
+      const data = await apiFetch('/api/projects', { workspaceId });
+      const items = Array.isArray(data) ? data : [];
+      setProjects(items);
+      setSelectedProject((current) => items.some((project) => String(project.id) === String(current)) ? current : String(items[0]?.id || ''));
+    } catch (error) {
+      if (error.status === 401) setAuthStatus('signedOut');
+    }
+  }, [workspaceId]);
+
   useEffect(() => {
     if (authStatus !== 'signedIn' || !workspaceId) return undefined;
     try { localStorage.setItem('cf-active-workspace', String(workspaceId)); } catch { /* Storage may be unavailable. */ }
@@ -124,18 +144,14 @@ export default function App() {
     setTaskTotal(0);
     setNextCursor(null);
     setMembers([]);
+    setProjects([]);
     loadTasks(false);
+    loadProjects();
     apiFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/members`, { workspaceId }).then((data) => {
       setMembers(Array.isArray(data?.members) ? data.members : []);
     }).catch(() => setMembers([]));
-    apiFetch('/api/projects', { workspaceId }).then((data) => {
-      const items = Array.isArray(data) ? data : [];
-      setSelectedProject((current) => items.some((project) => String(project.id) === String(current)) ? current : String(items[0]?.id || ''));
-    }).catch((error) => {
-      if (error.status === 401) setAuthStatus('signedOut');
-    });
     return () => { loadSequence.current += 1; };
-  }, [authStatus, workspaceId, loadTasks]);
+  }, [authStatus, workspaceId, loadTasks, loadProjects]);
 
   const visibleTasks = useMemo(() => {
     const search = query.trim().toLowerCase();
@@ -195,6 +211,49 @@ export default function App() {
     } catch (error) { notify(error.message || 'Could not delete task.', 'error'); await loadTasks(false); }
   };
 
+  const openProjectForm = (project = null) => {
+    setProjectFormId(project?.id ?? null);
+    setProjectName(project?.name || '');
+    setProjectDescription(project?.description || '');
+    setProjectError('');
+    setShowProjectForm(true);
+  };
+
+  const submitProjectForm = async (event) => {
+    event.preventDefault();
+    setProjectError('');
+    try {
+      if (projectFormId) {
+        const updated = await apiFetch(`/api/projects/${encodeURIComponent(projectFormId)}`, {
+          workspaceId, method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: projectName, description: projectDescription }),
+        });
+        setProjects((current) => current.map((project) => project.id === updated.id ? updated : project));
+        notify('Project updated');
+      } else {
+        const created = await apiFetch('/api/projects', {
+          workspaceId, method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: projectName, description: projectDescription }),
+        });
+        setProjects((current) => [...current, created]);
+        setSelectedProject(String(created.id));
+        notify('Project created');
+      }
+      setShowProjectForm(false);
+    } catch (error) { setProjectError(error.message); }
+  };
+
+  const deleteProject = async (projectId) => {
+    const project = projects.find((item) => String(item.id) === String(projectId));
+    const label = project?.name || `project ${projectId}`;
+    if (!window.confirm(`Delete ${label}? Its tasks will stay in the workspace without a project.`)) return;
+    try {
+      await apiFetch(`/api/projects/${encodeURIComponent(projectId)}`, { workspaceId, method: 'DELETE' });
+      notify('Project deleted');
+      await loadProjects();
+    } catch (error) { notify(error.message || 'Could not delete project.', 'error'); }
+  };
+
   const createWorkspace = async (event) => {
     event.preventDefault();
     setWorkspaceError('');
@@ -239,6 +298,20 @@ export default function App() {
               {workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
             </select>
           </label>
+          <label className="project-select-wrap workspace-select-wrap" aria-label="Select project">
+            <span className="sr-only">Project</span>
+            <select data-testid="project-select" aria-label="Select project" value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)}>
+              <option value="">No project</option>
+              {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+            </select>
+          </label>
+          {selectedProject && (
+            <div className="project-actions">
+              <button type="button" className="icon-button" aria-label="Rename selected project" data-testid="rename-project-button" onClick={() => openProjectForm(projects.find((project) => String(project.id) === String(selectedProject)))}>✎</button>
+              <button type="button" className="icon-button" aria-label="Delete selected project" data-testid="delete-project-button" onClick={() => deleteProject(selectedProject)}>×</button>
+            </div>
+          )}
+          <button type="button" className="button button-quiet workspace-create-button" data-testid="new-project-button" onClick={() => openProjectForm()}>New project</button>
           <button type="button" className="button button-quiet workspace-create-button" onClick={() => setShowWorkspaceForm(true)}>New workspace</button>
           <button type="button" className="button button-quiet team-button" onClick={() => setShowTeam(true)}>People</button>
           <button className="button button-quiet theme-toggle" type="button" data-testid="theme-toggle" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-pressed={theme === 'dark'} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}><span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span><span className="theme-toggle-label">{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span></button>
@@ -262,14 +335,16 @@ export default function App() {
           {(query || priorityFilters.length > 0 || issueTypeFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
         </section>
 
-        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskDelete={deleteTask} /></section>
+        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskDelete={deleteTask} onTaskOpen={setOpenTask} /></section>
         {nextCursor && <div className="load-more-wrap"><button type="button" className="button button-quiet" onClick={() => loadTasks(true, nextCursor)}>Load more tasks ({tasks.length} of {taskTotal})</button></div>}
         <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
       </section>
 
       {showForm && <div className="modal-backdrop"><TaskForm members={members} onCreate={createTask} onClose={() => setShowForm(false)} /></div>}
+      {openTask && <div className="modal-backdrop"><TaskDetailsModal task={openTask} workspaceId={workspaceId} apiRequest={apiFetch} onClose={() => setOpenTask(null)} /></div>}
       {showTeam && activeWorkspace && <WorkspaceMembersModal workspace={activeWorkspace} apiRequest={apiFetch} onClose={() => setShowTeam(false)} />}
       {showWorkspaceForm && <div className="modal-backdrop"><form className="task-form-modal workspace-create-modal" onSubmit={createWorkspace}><h2>Create a workspace</h2><label>Workspace name<input required minLength="2" maxLength="80" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Studio North" /></label>{workspaceError && <p role="alert">{workspaceError}</p>}<button type="submit">Create workspace</button><button type="button" onClick={() => setShowWorkspaceForm(false)}>Cancel</button></form></div>}
+      {showProjectForm && <div className="modal-backdrop"><form className="task-form-modal workspace-create-modal" data-testid="project-form-modal" onSubmit={submitProjectForm}><h2>{projectFormId ? 'Edit project' : 'Create a project'}</h2><label>Project name<input data-testid="project-name-input" required minLength="2" maxLength="80" value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Studio North" /></label><label>Description<input maxLength="2000" value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} placeholder="What is this project about?" /></label>{projectError && <p role="alert">{projectError}</p>}<button type="submit" data-testid="project-submit-button">{projectFormId ? 'Save project' : 'Create project'}</button><button type="button" onClick={() => setShowProjectForm(false)}>Cancel</button></form></div>}
       {toast && <div className={`toast toast-${toast.type}`} data-testid="toast" role="status" aria-live="polite">{toast.message}</div>}
     </main>
   );

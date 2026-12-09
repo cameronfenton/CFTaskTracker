@@ -16,7 +16,15 @@ async function signInForTest(page) {
     const workspaceId = session.activeWorkspaceId;
     const tasksResponse = await fetch(`${base}/api/tasks?limit=100`, { credentials: 'include', headers: { 'X-Workspace-ID': String(workspaceId) } });
     const tasks = await tasksResponse.json();
-    if ((tasks.items || []).length === 0) {
+    const remaining = [];
+    for (const task of tasks.items || []) {
+      if (task.title === 'Playwright Test Task') {
+        await fetch(`${base}/api/tasks/${task.id}`, { method: 'DELETE', credentials: 'include', headers: { 'X-Workspace-ID': String(workspaceId) } });
+      } else {
+        remaining.push(task);
+      }
+    }
+    if (!remaining.some((task) => task.status === 'Backlog')) {
       await send('/api/tasks', { title: 'E2E starter task', description: 'Ready for board checks', status: 'Backlog', priority: 'Medium' }, workspaceId);
     }
   }, testAccount);

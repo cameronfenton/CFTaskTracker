@@ -83,9 +83,18 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
             "/api/workspaces/{id}/invitations/{invitation_id}",
             delete(revoke_invitation),
         )
-        .route("/api/projects", get(list_projects))
+        .route("/api/projects", get(list_projects).post(create_project))
+        .route(
+            "/api/projects/{id}",
+            put(update_project).delete(delete_project),
+        )
         .route("/api/tasks", get(list_tasks).post(create_task))
         .route("/api/tasks/{id}", put(update_task).delete(delete_task))
+        .route(
+            "/api/tasks/{id}/comments",
+            get(list_task_comments).post(create_task_comment),
+        )
+        .route("/api/tasks/{id}/activity", get(list_task_activity))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
@@ -1331,6 +1340,129 @@ async fn list_projects(
     Ok(Json(projects))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectCreate {
+    name: String,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectUpdate {
+    name: Option<String>,
+    description: Option<String>,
+}
+
+fn validate_project_name(name: &str) -> Result<(), ApiError> {
+    if !(2..=80).contains(&name.chars().count()) {
+        return Err(ApiError::bad_request(
+            "Project name must be 2–80 characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_project_description(description: &str) -> Result<(), ApiError> {
+    if description.chars().count() > 2_000 {
+        return Err(ApiError::bad_request(
+            "Project description must be 2,000 characters or fewer.",
+        ));
+    }
+    Ok(())
+}
+
+async fn get_project(
+    pool: &PgPool,
+    project_id: i64,
+    workspace_id: i64,
+) -> Result<ProjectView, ApiError> {
+    sqlx::query_as::<_, ProjectView>(
+        "SELECT id, name, COALESCE(description, '') AS description, created_at FROM projects
+         WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(project_id)
+    .bind(workspace_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Project not found."))
+}
+
+async fn create_project(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectCreate>,
+) -> Result<(StatusCode, Json<ProjectView>), ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let name = input.name.trim().to_owned();
+    validate_project_name(&name)?;
+    let description = input.description.unwrap_or_default();
+    validate_project_description(&description)?;
+    let project_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO projects (name, description, workspace_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(name)
+    .bind(description)
+    .bind(workspace.id)
+    .fetch_one(&state.pool)
+    .await?;
+    let project = get_project(&state.pool, project_id, workspace.id).await?;
+    Ok((StatusCode::CREATED, Json(project)))
+}
+
+async fn update_project(
+    Path(project_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectUpdate>,
+) -> Result<Json<ProjectView>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let existing = get_project(&state.pool, project_id, workspace.id).await?;
+    let name = input.name.map(|value| value.trim().to_owned());
+    let name = match &name {
+        Some(name) => name.clone(),
+        None => existing.name.clone(),
+    };
+    validate_project_name(&name)?;
+    let description = match input.description {
+        Some(description) => description,
+        None => existing.description.clone().unwrap_or_default(),
+    };
+    validate_project_description(&description)?;
+    sqlx::query(
+        "UPDATE projects SET name = $1, description = $2 WHERE id = $3 AND workspace_id = $4",
+    )
+    .bind(name)
+    .bind(description)
+    .bind(project_id)
+    .bind(workspace.id)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(
+        get_project(&state.pool, project_id, workspace.id).await?,
+    ))
+}
+
+async fn delete_project(
+    Path(project_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let result = sqlx::query("DELETE FROM projects WHERE id = $1 AND workspace_id = $2")
+        .bind(project_id)
+        .bind(workspace.id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::not_found("Project not found."));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Serialize, FromRow, Clone)]
 #[serde(rename_all = "camelCase")]
 struct TaskView {
@@ -1348,6 +1480,7 @@ struct TaskView {
     assignee_id: Option<i64>,
     assignee_name: Option<String>,
     labels: String,
+    comment_count: i64,
 }
 
 #[derive(Deserialize)]
@@ -1380,7 +1513,8 @@ async fn list_tasks(
         "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
          t.created_at, t.updated_at, t.project_id, t.workspace_id, t.assignee_id,
          u.display_name AS assignee_name,
-         COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels
+         COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels,
+         (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.id) AS comment_count
          FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id
          WHERE t.workspace_id = $1 AND t.id > $2 ORDER BY t.id LIMIT $3",
     )
@@ -1506,12 +1640,37 @@ fn normalize_labels(labels: Vec<String>) -> Result<Vec<String>, ApiError> {
     Ok(normalized)
 }
 
+async fn activity_user_name(pool: &PgPool, user_id: Option<i64>) -> String {
+    match user_id {
+        Some(id) => {
+            let name =
+                sqlx::query_scalar::<_, String>("SELECT display_name FROM users WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await;
+            name.ok().flatten().unwrap_or_else(|| "a member".to_owned())
+        }
+        None => "Unassigned".to_owned(),
+    }
+}
+
+fn truncate_activity_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_owned()
+    } else {
+        let mut truncated: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        truncated.push('…');
+        truncated
+    }
+}
+
 async fn get_task(pool: &PgPool, task_id: i64, workspace_id: i64) -> Result<TaskView, ApiError> {
     sqlx::query_as::<_, TaskView>(
         "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
          t.created_at, t.updated_at, t.project_id, t.workspace_id, t.assignee_id,
          u.display_name AS assignee_name,
-         COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels
+         COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels,
+         (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.id) AS comment_count
          FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id
          WHERE t.id = $1 AND t.workspace_id = $2",
     )
@@ -1581,6 +1740,7 @@ async fn create_task(
             ));
         }
     }
+    let created_detail = format!("Created as {issue_type} ({priority})");
     let task_id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date, assignee_id, issue_type)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
@@ -1603,6 +1763,16 @@ async fn create_task(
             .execute(&state.pool)
             .await?;
     }
+    sqlx::query(
+        "INSERT INTO task_activity (task_id, workspace_id, actor_id, action, detail)
+         VALUES ($1, $2, $3, 'created', $4)",
+    )
+    .bind(task_id)
+    .bind(workspace.id)
+    .bind(user.id)
+    .bind(created_detail)
+    .execute(&state.pool)
+    .await?;
     let task = get_task(&state.pool, task_id, workspace.id).await?;
     Ok((StatusCode::CREATED, Json(task)))
 }
@@ -1631,16 +1801,93 @@ async fn update_task(
 ) -> Result<Json<TaskView>, ApiError> {
     let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
     let existing = get_task(&state.pool, task_id, workspace.id).await?;
+    let mut changes: Vec<String> = Vec::new();
+    if let Some(new_title) = input.title.as_deref().map(str::trim) {
+        if new_title != existing.title {
+            changes.push(format!(
+                "title: \"{}\" → \"{}\"",
+                truncate_activity_text(&existing.title, 60),
+                truncate_activity_text(new_title, 60)
+            ));
+        }
+    }
+    if let Some(new_description) = input.description.as_deref() {
+        if new_description != existing.description {
+            changes.push("description updated".to_owned());
+        }
+    }
+    if let Some(new_status) = input.status.as_deref() {
+        if new_status != existing.status {
+            changes.push(format!("status: {} → {}", existing.status, new_status));
+        }
+    }
+    if let Some(new_priority) = input.priority.as_deref() {
+        if new_priority != existing.priority {
+            changes.push(format!(
+                "priority: {} → {}",
+                existing.priority, new_priority
+            ));
+        }
+    }
+    if let Some(due_date) = input.due_date.as_ref() {
+        if due_date.as_deref() != existing.due_date.as_deref() {
+            changes.push(format!(
+                "due date: {} → {}",
+                existing.due_date.as_deref().unwrap_or("none"),
+                due_date.as_deref().unwrap_or("none")
+            ));
+        }
+    }
+    if let Some(new_issue_type) = input.issue_type.as_deref() {
+        if new_issue_type != existing.issue_type {
+            changes.push(format!(
+                "issue type: {} → {}",
+                existing.issue_type, new_issue_type
+            ));
+        }
+    }
+    let assignee_id = match input.assignee_id {
+        Some(assignee) => assignee,
+        None => existing.assignee_id,
+    };
+    if assignee_id != existing.assignee_id {
+        let old_name = activity_user_name(&state.pool, existing.assignee_id).await;
+        let new_name = activity_user_name(&state.pool, assignee_id).await;
+        changes.push(format!("assignee: {} → {}", old_name, new_name));
+    }
+    let normalized_labels = match input.labels {
+        Some(labels) => Some(normalize_labels(labels)?),
+        None => None,
+    };
+    if let Some(new_labels) = normalized_labels.as_ref() {
+        let old_labels: Vec<String> = existing
+            .labels
+            .split(',')
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if old_labels.as_slice() != new_labels.as_slice() {
+            let render = |labels: &[String]| {
+                if labels.is_empty() {
+                    "none".to_owned()
+                } else {
+                    labels.join(", ")
+                }
+            };
+            changes.push(format!(
+                "labels: {} → {}",
+                render(&old_labels),
+                render(new_labels)
+            ));
+        }
+    }
     let title = input.title.unwrap_or(existing.title).trim().to_owned();
     let description = input.description.unwrap_or(existing.description);
     let status = input.status.unwrap_or(existing.status);
     let priority = input.priority.unwrap_or(existing.priority);
     let due_date = input.due_date.unwrap_or(existing.due_date);
     let issue_type = input.issue_type.unwrap_or(existing.issue_type);
-    let assignee_id = match input.assignee_id {
-        Some(assignee) => assignee,
-        None => existing.assignee_id,
-    };
     if title.is_empty() {
         return Err(ApiError::bad_request("Task title is required."));
     }
@@ -1672,6 +1919,7 @@ async fn update_task(
             ));
         }
     }
+    let mut transaction = state.pool.begin().await?;
     sqlx::query(
         "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, assignee_id = $6, issue_type = $7,
          updated_at = to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
@@ -1686,24 +1934,35 @@ async fn update_task(
     .bind(issue_type)
     .bind(task_id)
     .bind(workspace.id)
-    .execute(&state.pool)
+    .execute(&mut *transaction)
     .await?;
-    if let Some(labels) = input.labels {
-        let normalized = normalize_labels(labels)?;
-        let mut transaction = state.pool.begin().await?;
+    if let Some(labels) = normalized_labels {
         sqlx::query("DELETE FROM task_labels WHERE task_id = $1")
             .bind(task_id)
             .execute(&mut *transaction)
             .await?;
-        for label in &normalized {
+        for label in &labels {
             sqlx::query("INSERT INTO task_labels (task_id, label) VALUES ($1, $2)")
                 .bind(task_id)
                 .bind(label)
                 .execute(&mut *transaction)
                 .await?;
         }
-        transaction.commit().await?;
     }
+    if !changes.is_empty() {
+        let detail = truncate_activity_text(&changes.join("; "), 1_000);
+        sqlx::query(
+            "INSERT INTO task_activity (task_id, workspace_id, actor_id, action, detail)
+             VALUES ($1, $2, $3, 'updated', $4)",
+        )
+        .bind(task_id)
+        .bind(workspace.id)
+        .bind(user.id)
+        .bind(detail)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
     Ok(Json(get_task(&state.pool, task_id, workspace.id).await?))
 }
 
@@ -1723,4 +1982,129 @@ async fn delete_task(
         return Err(ApiError::not_found("Task not found."));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct CommentView {
+    id: i64,
+    body: String,
+    author_id: i64,
+    author_name: String,
+    created_at: String,
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct ActivityView {
+    id: i64,
+    actor_name: Option<String>,
+    action: String,
+    detail: String,
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+struct CommentCreate {
+    body: String,
+}
+
+async fn ensure_task_in_workspace(
+    pool: &PgPool,
+    task_id: i64,
+    workspace_id: i64,
+) -> Result<(), ApiError> {
+    let exists =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM tasks WHERE id = $1 AND workspace_id = $2")
+            .bind(task_id)
+            .bind(workspace_id)
+            .fetch_optional(pool)
+            .await?;
+    if exists.is_none() {
+        return Err(ApiError::not_found("Task not found."));
+    }
+    Ok(())
+}
+
+async fn list_task_comments(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<CommentView>>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    let comments = sqlx::query_as::<_, CommentView>(
+        "SELECT c.id, c.body, c.author_id, u.display_name AS author_name, c.created_at
+         FROM task_comments c JOIN users u ON u.id = c.author_id
+         WHERE c.task_id = $1 ORDER BY c.id",
+    )
+    .bind(task_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(comments))
+}
+
+async fn create_task_comment(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CommentCreate>,
+) -> Result<(StatusCode, Json<CommentView>), ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    let body = input.body.trim();
+    if body.is_empty() || body.chars().count() > 5_000 {
+        return Err(ApiError::bad_request("Comment must be 1–5,000 characters."));
+    }
+    let mut transaction = state.pool.begin().await?;
+    let comment_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO task_comments (task_id, workspace_id, author_id, body)
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(task_id)
+    .bind(workspace.id)
+    .bind(user.id)
+    .bind(body)
+    .fetch_one(&mut *transaction)
+    .await?;
+    sqlx::query(
+        "INSERT INTO task_activity (task_id, workspace_id, actor_id, action, detail)
+         VALUES ($1, $2, $3, 'commented', 'Added a comment')",
+    )
+    .bind(task_id)
+    .bind(workspace.id)
+    .bind(user.id)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    let comment = sqlx::query_as::<_, CommentView>(
+        "SELECT c.id, c.body, c.author_id, u.display_name AS author_name, c.created_at
+         FROM task_comments c JOIN users u ON u.id = c.author_id
+         WHERE c.id = $1",
+    )
+    .bind(comment_id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(comment)))
+}
+
+async fn list_task_activity(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ActivityView>>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    let activity = sqlx::query_as::<_, ActivityView>(
+        "SELECT a.id, u.display_name AS actor_name, a.action, a.detail, a.created_at
+         FROM task_activity a LEFT JOIN users u ON u.id = a.actor_id
+         WHERE a.task_id = $1 ORDER BY a.id DESC LIMIT 100",
+    )
+    .bind(task_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(activity))
 }
