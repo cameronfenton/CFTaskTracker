@@ -1,6 +1,7 @@
 mod auth;
 mod config;
 mod db;
+mod email;
 mod error;
 mod import_sqlite;
 mod routes;

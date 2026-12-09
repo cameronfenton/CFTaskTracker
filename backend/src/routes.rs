@@ -41,7 +41,9 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         ])
         .allow_headers([
             header::CONTENT_TYPE,
+            header::AUTHORIZATION,
             HeaderName::from_static("x-workspace-id"),
+            HeaderName::from_static("x-api-token"),
         ]);
 
     let public_routes = Router::new()
@@ -52,6 +54,8 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         .route("/api/auth/me", get(me))
         .route("/api/auth/logout", post(logout))
         .route("/api/invitations/accept", post(accept_invitation))
+        .route("/api/tokens", get(list_api_tokens).post(create_api_token))
+        .route("/api/tokens/{id}", delete(revoke_api_token))
         .route(
             "/api/workspaces",
             get(list_workspaces).post(create_workspace),
@@ -1256,6 +1260,26 @@ async fn create_invitation(
     .await?;
     let app_origin = state.settings.app_origin.trim_end_matches('/');
     let invite_url = format!("{app_origin}/?invite={token}");
+
+    // Deliver by email when SMTP is configured; the invite URL stays in the
+    // response either way, and send failures are logged, not fatal.
+    let mut email_sent = false;
+    if let Some(smtp) = state.settings.smtp.as_ref() {
+        match crate::email::send_invitation_email(
+            smtp,
+            &email,
+            &user.name,
+            &workspace.name,
+            &role,
+            &invite_url,
+        )
+        .await
+        {
+            Ok(()) => email_sent = true,
+            Err(error) => tracing::warn!(error = %error, "invitation email could not be sent"),
+        }
+    }
+
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -1265,8 +1289,88 @@ async fn create_invitation(
             "teamId": input.team_id,
             "inviteUrl": invite_url,
             "expiresAt": expires_at,
+            "emailSent": email_sent,
         })),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiTokenInput {
+    name: String,
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct ApiTokenView {
+    id: i64,
+    name: String,
+    token_prefix: String,
+    created_at: String,
+    last_used_at: Option<String>,
+}
+
+async fn list_api_tokens(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let tokens = sqlx::query_as::<_, ApiTokenView>(
+        "SELECT id, name, token_prefix, created_at, last_used_at
+         FROM api_tokens WHERE user_id = $1 ORDER BY id",
+    )
+    .bind(user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "tokens": tokens })))
+}
+
+async fn create_api_token(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    Json(input): Json<ApiTokenInput>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err(ApiError::bad_request("Token name must be 1–60 characters."));
+    }
+    let token = auth::generate_api_token();
+    let prefix = auth::api_token_display_prefix(&token);
+    let (token_id, created_at) = sqlx::query_as::<_, (i64, String)>(
+        "INSERT INTO api_tokens (user_id, name, token_prefix, token_hash)
+         VALUES ($1, $2, $3, $4) RETURNING id, created_at",
+    )
+    .bind(user.id)
+    .bind(name)
+    .bind(&prefix)
+    .bind(auth::hash_token(&token))
+    .fetch_one(&state.pool)
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": token_id,
+            "name": name,
+            "tokenPrefix": prefix,
+            "token": token,
+            "createdAt": created_at,
+        })),
+    ))
+}
+
+async fn revoke_api_token(
+    Path(token_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, ApiError> {
+    let result = sqlx::query("DELETE FROM api_tokens WHERE id = $1 AND user_id = $2")
+        .bind(token_id)
+        .bind(user.id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::not_found("API token not found."));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

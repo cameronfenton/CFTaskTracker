@@ -31,10 +31,43 @@ Use the provider's internal database URL when the API and PostgreSQL are in the 
 
 For local development, copy `.env.example` to `.env`, then run `docker compose up -d postgres`. The PostgreSQL data is stored in a named Docker volume. To migrate the existing local SQLite database, follow the one-time import instructions in the README before starting the API.
 
+## Invitation email (SMTP)
+
+Invitation email is optional and stays off until `SMTP_HOST` is set. When enabled, `POST /api/workspaces/{id}/invitations` sends the invite link by email and reports `"emailSent": true` on success; delivery failures are logged as warnings and never fail the request (the invite URL is always returned so an admin can share it manually).
+
+Set these in the API environment (see `.env.example`):
+
+- `SMTP_HOST` — relay hostname; presence of this variable activates email.
+- `SMTP_PORT` — defaults to `587`.
+- `SMTP_USERNAME` / `SMTP_PASSWORD` — optional; both must be present for credentials to be sent.
+- `SMTP_FROM` — envelope sender, e.g. `CFTaskTracker <no-reply@example.com>`; falls back to `SMTP_USERNAME` and errors at startup if neither is set.
+- `SMTP_STARTTLS` — defaults to `true`. Set `false` only for a plaintext local relay such as a containerized dev catcher (no TLS at all on the wire).
+
+## Personal access tokens (PAT)
+
+Users can mint API tokens for scriptable access. Only a SHA-256 hash is stored; the plaintext token is returned exactly once at creation.
+
+```bash
+# Create a token (session cookie auth) — save the "token" value, it is shown only once.
+curl -s -X POST http://localhost:5002/api/tokens \
+  -H "Content-Type: application/json" -H "Cookie: cf_session=<session>" \
+  -d '{"name": "ci-script"}'
+
+# Use it on any authenticated endpoint, via Bearer or the X-API-Token header.
+curl -s http://localhost:5002/api/tasks?limit=10 \
+  -H "Authorization: Bearer cft_<token>" -H "X-Workspace-ID: 1"
+
+# List tokens (never includes plaintext) and revoke one.
+curl -s http://localhost:5002/api/tokens -H "Cookie: cf_session=<session>"
+curl -s -X DELETE http://localhost:5002/api/tokens/<id> -H "Cookie: cf_session=<session>"
+```
+
+A token takes precedence over a session cookie when both are present; an invalid or revoked token is rejected with `401` and never falls back to the cookie. `lastUsedAt` on the token listing updates on each authenticated request.
+
 ## Before increasing traffic
 
 - Enable scheduled, off-host PostgreSQL backups and verify a restore before storing important data.
 - Apply schema changes through new, forward-only SQLx migrations and review migration behavior before production rollout.
-- Add email delivery for invitations and account recovery.
+- Add email delivery for account recovery (invitation email is already supported — see above).
 - Keep API and frontend origins in deployment settings, never in committed secrets.
 - Monitor API errors, database connections and size, response latency, and backup status.

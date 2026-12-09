@@ -67,9 +67,39 @@ struct AuthRow {
 
 pub async fn require_auth(
     State(state): State<AppState>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
+    // Personal access tokens take precedence over session cookies when present.
+    if let Some(token) = read_api_token(request.headers()) {
+        let mut request = request;
+        let row = sqlx::query_as::<_, AuthRow>(
+            "SELECT u.id, u.email, u.display_name, t.token_hash
+             FROM api_tokens t JOIN users u ON u.id = t.user_id
+             WHERE t.token_hash = $1",
+        )
+        .bind(hash_token(&token))
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("This API token is invalid or has been revoked."))?;
+        sqlx::query(
+            "UPDATE api_tokens SET last_used_at = to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+             WHERE token_hash = $1",
+        )
+        .bind(&row.token_hash)
+        .execute(&state.pool)
+        .await?;
+        request.extensions_mut().insert(AuthUser {
+            id: row.id,
+            email: row.email,
+            name: row.display_name,
+            // No session backs a PAT; logout only clears cookie sessions.
+            session_hash: String::new(),
+        });
+        return Ok(next.run(request).await);
+    }
+
+    let mut request = request;
     let token = read_session_cookie(request.headers())
         .ok_or_else(|| ApiError::unauthorized("Sign in to continue."))?;
     let row = sqlx::query_as::<_, AuthRow>(
@@ -90,6 +120,42 @@ pub async fn require_auth(
         session_hash: row.token_hash,
     });
     Ok(next.run(request).await)
+}
+
+pub const API_TOKEN_PREFIX: &str = "cft_";
+
+/// Generates a fresh personal access token. Only its hash is ever stored.
+pub fn generate_api_token() -> String {
+    let mut bytes = [0_u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    format!("{API_TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// The short display prefix stored alongside the hash (e.g. `cft_3xQ…`).
+pub fn api_token_display_prefix(token: &str) -> String {
+    token
+        .chars()
+        .take(API_TOKEN_PREFIX.chars().count() + 4)
+        .collect()
+}
+
+pub fn read_api_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim())
+        .filter(|token| !token.is_empty())
+    {
+        return Some(value.to_owned());
+    }
+    headers
+        .get("x-api-token")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
 }
 
 pub fn read_session_cookie(headers: &HeaderMap) -> Option<String> {
