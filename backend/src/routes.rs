@@ -1,0 +1,1586 @@
+use std::{collections::HashMap, net::SocketAddr};
+
+use anyhow::Context;
+use axum::{
+    Json, Router,
+    extract::{ConnectInfo, Extension, Path, Query, Request, State},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{delete, get, patch, post, put},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use rand::RngCore;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::json;
+use sqlx::{FromRow, PgPool};
+use tower_http::{cors::CorsLayer, trace::TraceLayer};
+
+use crate::{
+    auth::{self, AuthUser, INVITE_TTL_MS, UserRecord},
+    error::ApiError,
+    state::AppState,
+};
+
+pub fn router(state: AppState) -> anyhow::Result<Router> {
+    let allowed_origin = HeaderValue::from_str(&state.settings.app_origin)
+        .context("APP_ORIGIN must be a valid origin URL")?;
+    let cors = CorsLayer::new()
+        .allow_origin(allowed_origin)
+        .allow_credentials(true)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            HeaderName::from_static("x-workspace-id"),
+        ]);
+
+    let public_routes = Router::new()
+        .route("/api/auth/register", post(register))
+        .route("/api/auth/login", post(login));
+
+    let authenticated_routes = Router::new()
+        .route("/api/auth/me", get(me))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/invitations/accept", post(accept_invitation))
+        .route(
+            "/api/workspaces",
+            get(list_workspaces).post(create_workspace),
+        )
+        .route("/api/workspaces/{id}/members", get(list_members))
+        .route(
+            "/api/workspaces/{id}/members/{user_id}",
+            patch(change_member_role).delete(remove_member),
+        )
+        .route("/api/workspaces/{id}/org-chart", get(org_chart))
+        .route("/api/workspaces/{id}/teams", post(create_team))
+        .route(
+            "/api/workspaces/{id}/teams/{team_id}",
+            patch(update_team).delete(delete_team),
+        )
+        .route(
+            "/api/workspaces/{id}/teams/{team_id}/members",
+            post(add_team_member),
+        )
+        .route(
+            "/api/workspaces/{id}/teams/{team_id}/members/{user_id}",
+            delete(remove_team_member),
+        )
+        .route(
+            "/api/workspaces/{id}/invitations",
+            get(list_invitations).post(create_invitation),
+        )
+        .route(
+            "/api/workspaces/{id}/invitations/{invitation_id}",
+            delete(revoke_invitation),
+        )
+        .route("/api/projects", get(list_projects))
+        .route("/api/tasks", get(list_tasks).post(create_task))
+        .route("/api/tasks/{id}", put(update_task).delete(delete_task))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_auth,
+        ));
+
+    Ok(Router::new()
+        .route("/api/health", get(health))
+        .merge(public_routes)
+        .merge(authenticated_routes)
+        .layer(axum::extract::DefaultBodyLimit::max(1_048_576))
+        .layer(middleware::from_fn(security_headers))
+        .layer(TraceLayer::new_for_http())
+        .layer(cors)
+        .with_state(state))
+}
+
+async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+        .headers_mut()
+        .insert("x-frame-options", HeaderValue::from_static("DENY"));
+    response.headers_mut().insert(
+        "referrer-policy",
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    response
+}
+
+async fn health(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    sqlx::query_scalar::<_, i64>("SELECT 1::BIGINT")
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(Json(json!({ "status": "ok" })))
+}
+
+#[derive(Serialize, FromRow, Clone)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceView {
+    id: i64,
+    name: String,
+    role: String,
+}
+
+#[derive(FromRow)]
+struct InvitationRecord {
+    id: i64,
+    workspace_id: i64,
+    email: String,
+    role: String,
+    team_id: Option<i64>,
+}
+
+async fn workspaces_for_user(pool: &PgPool, user_id: i64) -> Result<Vec<WorkspaceView>, ApiError> {
+    Ok(sqlx::query_as::<_, WorkspaceView>(
+        "SELECT w.id, w.name, wm.role FROM workspaces w
+         JOIN workspace_memberships wm ON wm.workspace_id = w.id
+         WHERE wm.user_id = $1 ORDER BY w.created_at, w.id",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+async fn workspace_for_user(
+    pool: &PgPool,
+    user_id: i64,
+    workspace_id: i64,
+) -> Result<WorkspaceView, ApiError> {
+    sqlx::query_as::<_, WorkspaceView>(
+        "SELECT w.id, w.name, wm.role FROM workspaces w
+         JOIN workspace_memberships wm ON wm.workspace_id = w.id
+         WHERE wm.user_id = $1 AND w.id = $2",
+    )
+    .bind(user_id)
+    .bind(workspace_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::forbidden("You do not have access to this workspace."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::workspace_for_user;
+    use crate::db;
+
+    #[tokio::test]
+    async fn workspace_access_requires_a_membership() {
+        let _ = dotenvy::dotenv();
+        let database_url = std::env::var("DATABASE_URL")
+            .expect("DATABASE_URL must point to the disposable CI test database");
+        let pool = db::connect(&database_url).await.unwrap();
+        let suffix = rand::random::<u64>();
+        let owner_email = format!("owner-{suffix}@example.test");
+        let other_email = format!("other-{suffix}@example.test");
+        let owner_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO users (email, display_name, password_hash, password_salt)
+             VALUES ($1, 'Workspace Owner', 'test-hash', 'test-salt') RETURNING id",
+        )
+        .bind(owner_email)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let other_user_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO users (email, display_name, password_hash, password_salt)
+             VALUES ($1, 'Other User', 'test-hash', 'test-salt') RETURNING id",
+        )
+        .bind(other_email)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let workspace_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO workspaces (name, owner_user_id) VALUES ('Private workspace', $1) RETURNING id",
+        )
+        .bind(owner_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_memberships (workspace_id, user_id, role)
+             VALUES ($1, $2, 'owner')",
+        )
+        .bind(workspace_id)
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let owner_access = workspace_for_user(&pool, owner_id, workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(owner_access.id, workspace_id);
+        assert!(
+            workspace_for_user(&pool, other_user_id, workspace_id)
+                .await
+                .is_err()
+        );
+        sqlx::query("DELETE FROM workspaces WHERE id = $1")
+            .bind(workspace_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE id = $1 OR id = $2")
+            .bind(owner_id)
+            .bind(other_user_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+}
+
+async fn workspace_from_header(
+    pool: &PgPool,
+    user_id: i64,
+    headers: &HeaderMap,
+) -> Result<WorkspaceView, ApiError> {
+    if let Some(raw_id) = headers.get("x-workspace-id") {
+        let workspace_id = raw_id
+            .to_str()
+            .ok()
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| ApiError::bad_request("Invalid workspace selection."))?;
+        return workspace_for_user(pool, user_id, workspace_id).await;
+    }
+    workspaces_for_user(pool, user_id)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::forbidden("You do not have access to this workspace."))
+}
+
+async fn workspace_from_path(
+    pool: &PgPool,
+    user_id: i64,
+    workspace_id: i64,
+) -> Result<WorkspaceView, ApiError> {
+    workspace_for_user(pool, user_id, workspace_id).await
+}
+
+fn require_admin(workspace: &WorkspaceView) -> Result<(), ApiError> {
+    if ["owner", "admin"].contains(&workspace.role.as_str()) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("Workspace admin access is required."))
+    }
+}
+
+fn validate_sibling_name(name: &str) -> Result<(), ApiError> {
+    let length = name.chars().count();
+    if !(2..=80).contains(&length) {
+        return Err(ApiError::bad_request("Team name must be 2–80 characters."));
+    }
+    Ok(())
+}
+
+fn normalize_email(email: &str) -> Option<String> {
+    let email = email.trim().to_lowercase();
+    let mut parts = email.split('@');
+    let local = parts.next()?;
+    let domain = parts.next()?;
+    if parts.next().is_some()
+        || local.is_empty()
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || email.len() > 254
+        || email.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(email)
+}
+
+async fn auth_rate_limit(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+) -> Result<(), ApiError> {
+    let key = auth::proxy_client_key(headers, peer, state.settings.trust_proxy);
+    state.check_auth_rate_limit(key)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterRequest {
+    name: String,
+    email: String,
+    password: String,
+    invite_token: Option<String>,
+}
+
+async fn register(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<RegisterRequest>,
+) -> Result<Response, ApiError> {
+    auth_rate_limit(&state, &headers, peer).await?;
+    let name = input.name.trim().to_owned();
+    let email = normalize_email(&input.email)
+        .ok_or_else(|| ApiError::bad_request("Enter a valid email address."))?;
+    let name_length = name.chars().count();
+    if !(2..=80).contains(&name_length) {
+        return Err(ApiError::bad_request("Name must be 2–80 characters."));
+    }
+    if !(12..=128).contains(&input.password.len()) {
+        return Err(ApiError::bad_request("Password must be 12–128 characters."));
+    }
+    if sqlx::query_scalar::<_, i64>("SELECT id FROM users WHERE email = $1")
+        .bind(&email)
+        .fetch_optional(&state.pool)
+        .await?
+        .is_some()
+    {
+        return Err(ApiError::conflict(
+            "An account with this email already exists.",
+        ));
+    }
+
+    let invitation = if let Some(token) = input
+        .invite_token
+        .as_deref()
+        .filter(|token| !token.is_empty())
+    {
+        let invitation = sqlx::query_as::<_, InvitationRecord>(
+            "SELECT id, workspace_id, email, role, team_id
+             FROM workspace_invitations WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > $2",
+        )
+        .bind(auth::hash_token(token))
+        .bind(auth::now_ms())
+        .fetch_optional(&state.pool)
+        .await?;
+        let invitation = invitation
+            .ok_or_else(|| ApiError::bad_request("This invitation is invalid or expired."))?;
+        if !invitation.email.eq_ignore_ascii_case(&email) {
+            return Err(ApiError::bad_request(
+                "This invitation is addressed to another email.",
+            ));
+        }
+        Some(invitation)
+    } else {
+        None
+    };
+
+    let password_hash = auth::hash_password_blocking(input.password).await?;
+    let mut transaction = state.pool.begin().await?;
+    let user_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users (email, display_name, password_hash, password_salt, password_scheme)
+         VALUES ($1, $2, $3, '', 'argon2id') RETURNING id",
+    )
+    .bind(&email)
+    .bind(&name)
+    .bind(password_hash)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| {
+        if error
+            .as_database_error()
+            .is_some_and(|database_error| database_error.is_unique_violation())
+        {
+            ApiError::conflict("An account with this email already exists.")
+        } else {
+            ApiError::from(error)
+        }
+    })?;
+    let active_workspace_id;
+
+    if let Some(invitation) = invitation {
+        active_workspace_id = invitation.workspace_id;
+        sqlx::query(
+            "INSERT INTO workspace_memberships (workspace_id, user_id, role) VALUES ($1, $2, $3)",
+        )
+        .bind(invitation.workspace_id)
+        .bind(user_id)
+        .bind(invitation.role)
+        .execute(&mut *transaction)
+        .await?;
+        if let Some(team_id) = invitation.team_id {
+            sqlx::query("INSERT INTO team_memberships (team_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT (team_id, user_id) DO NOTHING")
+                .bind(team_id)
+                .bind(user_id)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        sqlx::query("UPDATE workspace_invitations SET accepted_at = $1 WHERE id = $2")
+            .bind(auth::now_ms())
+            .bind(invitation.id)
+            .execute(&mut *transaction)
+            .await?;
+    } else {
+        let workspace_name = format!("{name}'s workspace");
+        active_workspace_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO workspaces (name, owner_user_id) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(workspace_name)
+        .bind(user_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role) VALUES ($1, $2, 'owner')")
+            .bind(active_workspace_id)
+            .bind(user_id)
+            .execute(&mut *transaction)
+            .await?;
+        let team_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO teams (workspace_id, name, created_by) VALUES ($1, 'General', $2) RETURNING id",
+        )
+        .bind(active_workspace_id)
+        .bind(user_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "INSERT INTO team_memberships (team_id, user_id, role) VALUES ($1, $2, 'lead')",
+        )
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query("INSERT INTO projects (name, description, workspace_id) VALUES ('My Tasks', 'Your personal task list', $1)")
+            .bind(active_workspace_id)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    transaction.commit().await?;
+
+    let user = AuthUser {
+        id: user_id,
+        email,
+        name,
+        session_hash: String::new(),
+    };
+    let workspaces = workspaces_for_user(&state.pool, user_id).await?;
+    let token = auth::create_session(&state.pool, user_id).await?;
+    Ok(session_response(
+        json!({ "user": auth::UserView::from(&user), "workspaces": workspaces, "activeWorkspaceId": active_workspace_id }),
+        &token,
+        state.settings.production,
+        StatusCode::CREATED,
+    ))
+}
+
+#[derive(Deserialize)]
+struct LoginRequest {
+    email: String,
+    password: String,
+}
+
+async fn login(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<LoginRequest>,
+) -> Result<Response, ApiError> {
+    auth_rate_limit(&state, &headers, peer).await?;
+    let email = normalize_email(&input.email)
+        .ok_or_else(|| ApiError::unauthorized("Email or password is incorrect."))?;
+    let user = sqlx::query_as::<_, UserRecord>(
+        "SELECT id, email, display_name, password_hash, password_salt, password_scheme
+         FROM users WHERE email = $1",
+    )
+    .bind(email)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(user) = user else {
+        return Err(ApiError::unauthorized("Email or password is incorrect."));
+    };
+    if !auth::verify_password_blocking(input.password.clone(), user.clone()).await? {
+        return Err(ApiError::unauthorized("Email or password is incorrect."));
+    }
+
+    if user.password_scheme != "argon2id" {
+        let replacement_hash = auth::hash_password_blocking(input.password).await?;
+        sqlx::query("UPDATE users SET password_hash = $1, password_salt = '', password_scheme = 'argon2id' WHERE id = $2")
+            .bind(replacement_hash)
+            .bind(user.id)
+            .execute(&state.pool)
+            .await?;
+    }
+
+    let auth_user = AuthUser {
+        id: user.id,
+        email: user.email,
+        name: user.display_name,
+        session_hash: String::new(),
+    };
+    let workspaces = workspaces_for_user(&state.pool, auth_user.id).await?;
+    let active_workspace_id = workspaces.first().map(|workspace| workspace.id);
+    let token = auth::create_session(&state.pool, auth_user.id).await?;
+    Ok(session_response(
+        json!({ "user": auth::UserView::from(&auth_user), "workspaces": workspaces, "activeWorkspaceId": active_workspace_id }),
+        &token,
+        state.settings.production,
+        StatusCode::OK,
+    ))
+}
+
+fn session_response(
+    payload: serde_json::Value,
+    token: &str,
+    production: bool,
+    status: StatusCode,
+) -> Response {
+    let mut response = (status, Json(payload)).into_response();
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, auth::session_cookie(token, production));
+    response
+}
+
+async fn me(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspaces = workspaces_for_user(&state.pool, user.id).await?;
+    let active_workspace_id = workspaces.first().map(|workspace| workspace.id);
+    Ok(Json(
+        json!({ "user": auth::UserView::from(&user), "workspaces": workspaces, "activeWorkspaceId": active_workspace_id }),
+    ))
+}
+
+async fn logout(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<Response, ApiError> {
+    sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+        .bind(user.session_hash)
+        .execute(&state.pool)
+        .await?;
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        auth::expired_session_cookie(state.settings.production),
+    );
+    Ok(response)
+}
+
+async fn list_workspaces(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WorkspaceView>>, ApiError> {
+    Ok(Json(workspaces_for_user(&state.pool, user.id).await?))
+}
+
+#[derive(Deserialize)]
+struct WorkspaceCreate {
+    name: String,
+}
+
+async fn create_workspace(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    Json(input): Json<WorkspaceCreate>,
+) -> Result<(StatusCode, Json<WorkspaceView>), ApiError> {
+    let name = input.name.trim();
+    if !(2..=80).contains(&name.chars().count()) {
+        return Err(ApiError::bad_request(
+            "Workspace name must be 2–80 characters.",
+        ));
+    }
+    let mut transaction = state.pool.begin().await?;
+    let workspace_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO workspaces (name, owner_user_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(name)
+    .bind(user.id)
+    .fetch_one(&mut *transaction)
+    .await?;
+    sqlx::query(
+        "INSERT INTO workspace_memberships (workspace_id, user_id, role) VALUES ($1, $2, 'owner')",
+    )
+    .bind(workspace_id)
+    .bind(user.id)
+    .execute(&mut *transaction)
+    .await?;
+    let team_id =
+        sqlx::query_scalar::<_, i64>("INSERT INTO teams (workspace_id, name, created_by) VALUES ($1, 'General', $2) RETURNING id")
+            .bind(workspace_id)
+            .bind(user.id)
+            .fetch_one(&mut *transaction)
+            .await?;
+    sqlx::query("INSERT INTO team_memberships (team_id, user_id, role) VALUES ($1, $2, 'lead')")
+        .bind(team_id)
+        .bind(user.id)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("INSERT INTO projects (name, description, workspace_id) VALUES ('My Tasks', 'Workspace task list', $1)")
+        .bind(workspace_id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    let workspace = workspace_for_user(&state.pool, user.id, workspace_id).await?;
+    Ok((StatusCode::CREATED, Json(workspace)))
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct MemberView {
+    id: i64,
+    name: String,
+    email: String,
+    role: String,
+    joined_at: String,
+}
+
+async fn list_members(
+    Path(workspace_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    let members = sqlx::query_as::<_, MemberView>(
+        "SELECT u.id, u.display_name AS name, u.email, wm.role, wm.created_at AS joined_at
+         FROM workspace_memberships wm JOIN users u ON u.id = wm.user_id
+         WHERE wm.workspace_id = $1
+         ORDER BY CASE wm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.display_name",
+    )
+    .bind(workspace_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "members": members, "role": workspace.role })))
+}
+
+#[derive(Deserialize)]
+struct RoleUpdate {
+    role: String,
+}
+
+async fn change_member_role(
+    Path((workspace_id, user_id)): Path<(i64, i64)>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    Json(input): Json<RoleUpdate>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    require_admin(&workspace)?;
+    if !["member", "admin"].contains(&input.role.as_str()) {
+        return Err(ApiError::bad_request("Choose member or admin access."));
+    }
+    let target = sqlx::query_scalar::<_, String>(
+        "SELECT role FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2",
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Workspace member not found."))?;
+    if target == "owner" {
+        return Err(ApiError::bad_request(
+            "The workspace owner role cannot be changed.",
+        ));
+    }
+    if workspace.role == "admin" && target == "admin" {
+        return Err(ApiError::forbidden("Admins cannot change another admin."));
+    }
+    sqlx::query(
+        "UPDATE workspace_memberships SET role = $1 WHERE workspace_id = $2 AND user_id = $3",
+    )
+    .bind(&input.role)
+    .bind(workspace_id)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(json!({ "userId": user_id, "role": input.role })))
+}
+
+async fn remove_member(
+    Path((workspace_id, user_id)): Path<(i64, i64)>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    require_admin(&workspace)?;
+    let target = sqlx::query_scalar::<_, String>(
+        "SELECT role FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2",
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Workspace member not found."))?;
+    if target == "owner" {
+        return Err(ApiError::bad_request(
+            "The workspace owner cannot be removed.",
+        ));
+    }
+    if workspace.role == "admin" && target == "admin" {
+        return Err(ApiError::forbidden("Admins cannot remove another admin."));
+    }
+    let mut transaction = state.pool.begin().await?;
+    sqlx::query(
+        "DELETE FROM team_memberships WHERE user_id = $1 AND team_id IN
+         (SELECT id FROM teams WHERE workspace_id = $2)",
+    )
+    .bind(user_id)
+    .bind(workspace_id)
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query("DELETE FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2")
+        .bind(workspace_id)
+        .bind(user_id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct TeamRow {
+    id: i64,
+    name: String,
+    parent_team_id: Option<i64>,
+    created_at: String,
+}
+
+#[derive(Serialize, FromRow)]
+struct OrgMember {
+    id: i64,
+    name: String,
+    email: String,
+    role: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TeamView {
+    id: i64,
+    name: String,
+    parent_team_id: Option<i64>,
+    created_at: String,
+    members: Vec<OrgMember>,
+}
+
+async fn org_chart(
+    Path(workspace_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    let teams = sqlx::query_as::<_, TeamRow>(
+        "SELECT id, name, parent_team_id, created_at FROM teams
+         WHERE workspace_id = $1 ORDER BY lower(name), id",
+    )
+    .bind(workspace_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let rows = sqlx::query_as::<_, (i64, i64, String, String, String)>(
+        "SELECT tm.team_id, u.id, u.display_name, u.email, tm.role
+         FROM team_memberships tm JOIN users u ON u.id = tm.user_id
+         JOIN workspace_memberships wm ON wm.user_id = u.id AND wm.workspace_id = $1
+         JOIN teams t ON t.id = tm.team_id AND t.workspace_id = $2
+         ORDER BY lower(u.display_name)",
+    )
+    .bind(workspace_id)
+    .bind(workspace_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut members_by_team: HashMap<i64, Vec<OrgMember>> = HashMap::new();
+    for (team_id, id, name, email, role) in rows {
+        members_by_team.entry(team_id).or_default().push(OrgMember {
+            id,
+            name,
+            email,
+            role,
+        });
+    }
+    let teams = teams
+        .into_iter()
+        .map(|team| TeamView {
+            id: team.id,
+            name: team.name,
+            parent_team_id: team.parent_team_id,
+            created_at: team.created_at,
+            members: members_by_team.remove(&team.id).unwrap_or_default(),
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "teams": teams })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TeamCreate {
+    name: String,
+    parent_team_id: Option<i64>,
+}
+
+async fn team_parent_is_valid(
+    pool: &PgPool,
+    workspace_id: i64,
+    parent_id: Option<i64>,
+) -> Result<(), ApiError> {
+    if let Some(parent_id) = parent_id {
+        if sqlx::query_scalar::<_, i64>("SELECT id FROM teams WHERE id = $1 AND workspace_id = $2")
+            .bind(parent_id)
+            .bind(workspace_id)
+            .fetch_optional(pool)
+            .await?
+            .is_none()
+        {
+            return Err(ApiError::bad_request(
+                "Choose a parent team in this workspace.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn sibling_name_exists(
+    pool: &PgPool,
+    workspace_id: i64,
+    parent_id: Option<i64>,
+    name: &str,
+    except_team: Option<i64>,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+           SELECT 1 FROM teams WHERE workspace_id = $1 AND lower(name) = lower($2)
+             AND parent_team_id IS NOT DISTINCT FROM $3 AND ($4::BIGINT IS NULL OR id <> $5)
+         )",
+    )
+    .bind(workspace_id)
+    .bind(name)
+    .bind(parent_id)
+    .bind(except_team)
+    .bind(except_team)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn create_team(
+    Path(workspace_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    Json(input): Json<TeamCreate>,
+) -> Result<(StatusCode, Json<TeamView>), ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    require_admin(&workspace)?;
+    let name = input.name.trim();
+    validate_sibling_name(name)?;
+    team_parent_is_valid(&state.pool, workspace_id, input.parent_team_id).await?;
+    if sibling_name_exists(&state.pool, workspace_id, input.parent_team_id, name, None).await? {
+        return Err(ApiError::conflict(
+            "A team with that name already exists at this level.",
+        ));
+    }
+    let team_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO teams (workspace_id, name, parent_team_id, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(workspace_id)
+    .bind(name)
+    .bind(input.parent_team_id)
+    .bind(user.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(TeamView {
+            id: team_id,
+            name: name.to_owned(),
+            parent_team_id: input.parent_team_id,
+            created_at: String::new(),
+            members: Vec::new(),
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TeamUpdate {
+    name: Option<String>,
+    parent_team_id: Option<Option<i64>>,
+}
+
+async fn update_team(
+    Path((workspace_id, team_id)): Path<(i64, i64)>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    Json(input): Json<TeamUpdate>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    require_admin(&workspace)?;
+    let existing = sqlx::query_as::<_, TeamRow>(
+        "SELECT id, name, parent_team_id, created_at FROM teams WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(team_id)
+    .bind(workspace_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Team not found."))?;
+    let name = input.name.as_deref().unwrap_or(&existing.name).trim();
+    let parent_id = input.parent_team_id.unwrap_or(existing.parent_team_id);
+    validate_sibling_name(name)?;
+    team_parent_is_valid(&state.pool, workspace_id, parent_id).await?;
+    if parent_id == Some(team_id) {
+        return Err(ApiError::bad_request(
+            "A team cannot be moved beneath itself or one of its own subteams.",
+        ));
+    }
+    if let Some(parent_id) = parent_id {
+        let has_cycle = sqlx::query_scalar::<_, bool>(
+            "WITH RECURSIVE descendants(id) AS (
+               SELECT id FROM teams WHERE parent_team_id = $1 AND workspace_id = $2
+               UNION ALL
+               SELECT t.id FROM teams t JOIN descendants d ON t.parent_team_id = d.id WHERE t.workspace_id = $3
+             ) SELECT EXISTS(SELECT 1 FROM descendants WHERE id = $4)",
+        )
+        .bind(team_id)
+        .bind(workspace_id)
+        .bind(workspace_id)
+        .bind(parent_id)
+        .fetch_one(&state.pool)
+        .await?;
+        if has_cycle {
+            return Err(ApiError::bad_request(
+                "A team cannot be moved beneath itself or one of its own subteams.",
+            ));
+        }
+    }
+    if sibling_name_exists(&state.pool, workspace_id, parent_id, name, Some(team_id)).await? {
+        return Err(ApiError::conflict(
+            "A team with that name already exists at this level.",
+        ));
+    }
+    sqlx::query(
+        "UPDATE teams SET name = $1, parent_team_id = $2 WHERE id = $3 AND workspace_id = $4",
+    )
+    .bind(name)
+    .bind(parent_id)
+    .bind(team_id)
+    .bind(workspace_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(
+        json!({ "id": team_id, "name": name, "parentTeamId": parent_id }),
+    ))
+}
+
+async fn delete_team(
+    Path((workspace_id, team_id)): Path<(i64, i64)>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    require_admin(&workspace)?;
+    if sqlx::query_scalar::<_, i64>("SELECT id FROM teams WHERE id = $1 AND workspace_id = $2")
+        .bind(team_id)
+        .bind(workspace_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .is_none()
+    {
+        return Err(ApiError::not_found("Team not found."));
+    }
+    if sqlx::query_scalar::<_, i64>("SELECT id FROM teams WHERE parent_team_id = $1 LIMIT 1")
+        .bind(team_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .is_some()
+    {
+        return Err(ApiError::conflict(
+            "Move or remove its subteams before deleting this team.",
+        ));
+    }
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT user_id FROM team_memberships WHERE team_id = $1 LIMIT 1",
+    )
+    .bind(team_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .is_some()
+    {
+        return Err(ApiError::conflict(
+            "Move or remove its members before deleting this team.",
+        ));
+    }
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM workspace_invitations WHERE team_id = $1 AND accepted_at IS NULL LIMIT 1",
+    )
+    .bind(team_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .is_some()
+    {
+        return Err(ApiError::conflict(
+            "Revoke pending invitations to this team before deleting it.",
+        ));
+    }
+    sqlx::query("DELETE FROM teams WHERE id = $1 AND workspace_id = $2")
+        .bind(team_id)
+        .bind(workspace_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TeamMemberInput {
+    user_id: i64,
+    role: String,
+}
+
+async fn add_team_member(
+    Path((workspace_id, team_id)): Path<(i64, i64)>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    Json(input): Json<TeamMemberInput>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    require_admin(&workspace)?;
+    if !["lead", "member"].contains(&input.role.as_str()) {
+        return Err(ApiError::bad_request("Choose member or team lead."));
+    }
+    if sqlx::query_scalar::<_, i64>("SELECT id FROM teams WHERE id = $1 AND workspace_id = $2")
+        .bind(team_id)
+        .bind(workspace_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .is_none()
+    {
+        return Err(ApiError::not_found("Team not found."));
+    }
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT user_id FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2",
+    )
+    .bind(workspace_id)
+    .bind(input.user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .is_none()
+    {
+        return Err(ApiError::bad_request("Choose a member of this workspace."));
+    }
+    sqlx::query(
+        "INSERT INTO team_memberships (team_id, user_id, role) VALUES ($1, $2, $3)
+         ON CONFLICT(team_id, user_id) DO UPDATE SET role = excluded.role",
+    )
+    .bind(team_id)
+    .bind(input.user_id)
+    .bind(&input.role)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(
+        json!({ "teamId": team_id, "userId": input.user_id, "role": input.role }),
+    ))
+}
+
+async fn remove_team_member(
+    Path((workspace_id, team_id, user_id)): Path<(i64, i64, i64)>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    require_admin(&workspace)?;
+    if sqlx::query_scalar::<_, i64>("SELECT id FROM teams WHERE id = $1 AND workspace_id = $2")
+        .bind(team_id)
+        .bind(workspace_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .is_none()
+    {
+        return Err(ApiError::not_found("Team not found."));
+    }
+    sqlx::query("DELETE FROM team_memberships WHERE team_id = $1 AND user_id = $2")
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InviteInput {
+    email: String,
+    role: Option<String>,
+    team_id: Option<i64>,
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct InvitationView {
+    id: i64,
+    email: String,
+    role: String,
+    team_id: Option<i64>,
+    team_name: Option<String>,
+    expires_at: i64,
+    created_at: String,
+}
+
+async fn list_invitations(
+    Path(workspace_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    require_admin(&workspace)?;
+    let invitations = sqlx::query_as::<_, InvitationView>(
+        "SELECT i.id, i.email, i.role, i.team_id, t.name AS team_name,
+         i.expires_at, i.created_at
+         FROM workspace_invitations i LEFT JOIN teams t ON t.id = i.team_id
+         WHERE i.workspace_id = $1 AND i.accepted_at IS NULL AND i.expires_at > $2
+         ORDER BY i.created_at DESC",
+    )
+    .bind(workspace_id)
+    .bind(auth::now_ms())
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "invitations": invitations })))
+}
+
+async fn revoke_invitation(
+    Path((workspace_id, invitation_id)): Path<(i64, i64)>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    require_admin(&workspace)?;
+    let result = sqlx::query(
+        "DELETE FROM workspace_invitations WHERE id = $1 AND workspace_id = $2 AND accepted_at IS NULL",
+    )
+    .bind(invitation_id)
+    .bind(workspace_id)
+    .execute(&state.pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::not_found("Pending invitation not found."));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create_invitation(
+    Path(workspace_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    Json(input): Json<InviteInput>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
+    require_admin(&workspace)?;
+    let email = normalize_email(&input.email)
+        .ok_or_else(|| ApiError::bad_request("Enter a valid email address."))?;
+    let role = input.role.unwrap_or_else(|| "member".to_owned());
+    if !["member", "admin"].contains(&role.as_str()) {
+        return Err(ApiError::bad_request("Choose member or admin access."));
+    }
+    if let Some(team_id) = input.team_id {
+        if sqlx::query_scalar::<_, i64>("SELECT id FROM teams WHERE id = $1 AND workspace_id = $2")
+            .bind(team_id)
+            .bind(workspace_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .is_none()
+        {
+            return Err(ApiError::bad_request("Choose a team in this workspace."));
+        }
+    }
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT user_id FROM workspace_memberships
+         WHERE workspace_id = $1 AND user_id = (SELECT id FROM users WHERE email = $2)",
+    )
+    .bind(workspace_id)
+    .bind(&email)
+    .fetch_optional(&state.pool)
+    .await?
+    .is_some()
+    {
+        return Err(ApiError::conflict(
+            "This person is already a workspace member.",
+        ));
+    }
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM workspace_invitations WHERE workspace_id = $1 AND email = $2
+         AND team_id IS NOT DISTINCT FROM $3 AND accepted_at IS NULL AND expires_at > $4 LIMIT 1",
+    )
+    .bind(workspace_id)
+    .bind(&email)
+    .bind(input.team_id)
+    .bind(auth::now_ms())
+    .fetch_optional(&state.pool)
+    .await?
+    .is_some()
+    {
+        return Err(ApiError::conflict(
+            "There is already a pending invitation for this person and team.",
+        ));
+    }
+
+    let mut random_bytes = [0_u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut random_bytes);
+    let token = URL_SAFE_NO_PAD.encode(random_bytes);
+    let expires_at = auth::now_ms() + INVITE_TTL_MS;
+    let invitation_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO workspace_invitations (workspace_id, email, role, team_id, token_hash, invited_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    )
+    .bind(workspace_id)
+    .bind(&email)
+    .bind(&role)
+    .bind(input.team_id)
+    .bind(auth::hash_token(&token))
+    .bind(user.id)
+    .bind(expires_at)
+    .fetch_one(&state.pool)
+    .await?;
+    let app_origin = state.settings.app_origin.trim_end_matches('/');
+    let invite_url = format!("{app_origin}/?invite={token}");
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": invitation_id,
+            "email": email,
+            "role": role,
+            "teamId": input.team_id,
+            "inviteUrl": invite_url,
+            "expiresAt": expires_at,
+        })),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcceptInvitationInput {
+    invite_token: String,
+}
+
+async fn accept_invitation(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    Json(input): Json<AcceptInvitationInput>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let invitation = sqlx::query_as::<_, InvitationRecord>(
+        "SELECT id, workspace_id, email, role, team_id
+         FROM workspace_invitations WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > $2",
+    )
+    .bind(auth::hash_token(&input.invite_token))
+    .bind(auth::now_ms())
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| ApiError::bad_request("This invitation is invalid or expired."))?;
+    if !invitation.email.eq_ignore_ascii_case(&user.email) {
+        return Err(ApiError::bad_request(
+            "This invitation is addressed to another email.",
+        ));
+    }
+    let mut transaction = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO workspace_memberships (workspace_id, user_id, role) VALUES ($1, $2, $3)
+         ON CONFLICT(workspace_id, user_id) DO NOTHING",
+    )
+    .bind(invitation.workspace_id)
+    .bind(user.id)
+    .bind(&invitation.role)
+    .execute(&mut *transaction)
+    .await?;
+    if let Some(team_id) = invitation.team_id {
+        sqlx::query("INSERT INTO team_memberships (team_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT (team_id, user_id) DO NOTHING")
+            .bind(team_id)
+            .bind(user.id)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    sqlx::query("UPDATE workspace_invitations SET accepted_at = $1 WHERE id = $2")
+        .bind(auth::now_ms())
+        .bind(invitation.id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+
+    let workspaces = workspaces_for_user(&state.pool, user.id).await?;
+    Ok(Json(json!({
+        "user": auth::UserView::from(&user),
+        "workspaces": workspaces,
+        "activeWorkspaceId": invitation.workspace_id,
+    })))
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct ProjectView {
+    id: i64,
+    name: String,
+    description: Option<String>,
+    created_at: String,
+}
+
+async fn list_projects(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ProjectView>>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let projects = sqlx::query_as::<_, ProjectView>(
+        "SELECT id, name, description, created_at FROM projects WHERE workspace_id = $1 ORDER BY name",
+    )
+    .bind(workspace.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(projects))
+}
+
+#[derive(Serialize, FromRow, Clone)]
+#[serde(rename_all = "camelCase")]
+struct TaskView {
+    id: i64,
+    title: String,
+    description: String,
+    status: String,
+    priority: String,
+    due_date: Option<String>,
+    created_at: String,
+    updated_at: String,
+    project_id: Option<i64>,
+    workspace_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskQuery {
+    limit: Option<String>,
+    cursor: Option<String>,
+}
+
+async fn list_tasks(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<TaskQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let limit = query
+        .limit
+        .as_deref()
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(100)
+        .clamp(1, 100);
+    let cursor = query
+        .cursor
+        .as_deref()
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(0)
+        .max(0);
+    let rows = sqlx::query_as::<_, TaskView>(
+        "SELECT id, title, COALESCE(description, '') AS description, status, priority, due_date,
+         created_at, updated_at, project_id, workspace_id FROM tasks
+         WHERE workspace_id = $1 AND id > $2 ORDER BY id LIMIT $3",
+    )
+    .bind(workspace.id)
+    .bind(cursor)
+    .bind(limit + 1)
+    .fetch_all(&state.pool)
+    .await?;
+    let has_more = rows.len() as i64 > limit;
+    let items = rows.into_iter().take(limit as usize).collect::<Vec<_>>();
+    let next_cursor = if has_more {
+        items.last().map(|task| task.id)
+    } else {
+        None
+    };
+    let total = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tasks WHERE workspace_id = $1")
+        .bind(workspace.id)
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(Json(
+        json!({ "items": items, "nextCursor": next_cursor, "total": total }),
+    ))
+}
+
+fn deserialize_optional_id<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(number)) => number
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("expected an integer identifier")),
+        Some(serde_json::Value::String(value)) => value
+            .parse::<i64>()
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        _ => Err(serde::de::Error::custom("expected an integer identifier")),
+    }
+}
+
+fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskCreate {
+    title: Option<String>,
+    description: Option<String>,
+    status: Option<String>,
+    priority: Option<String>,
+    due_date: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_id")]
+    project_id: Option<i64>,
+}
+
+const TASK_STATUSES: [&str; 6] = [
+    "Backlog",
+    "Waiting for Development",
+    "In Progress",
+    "On Hold",
+    "Done Complete",
+    "Done Cancelled",
+];
+const TASK_PRIORITIES: [&str; 6] = ["Lowest", "Low", "Medium", "High", "Highest", "Urgent"];
+
+async fn get_task(pool: &PgPool, task_id: i64, workspace_id: i64) -> Result<TaskView, ApiError> {
+    sqlx::query_as::<_, TaskView>(
+        "SELECT id, title, COALESCE(description, '') AS description, status, priority, due_date,
+         created_at, updated_at, project_id, workspace_id FROM tasks WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(task_id)
+    .bind(workspace_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Task not found."))
+}
+
+async fn create_task(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<TaskCreate>,
+) -> Result<(StatusCode, Json<TaskView>), ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let title = input.title.unwrap_or_default().trim().to_owned();
+    let description = input.description.unwrap_or_default();
+    let status = input.status.unwrap_or_else(|| "Backlog".to_owned());
+    let priority = input.priority.unwrap_or_else(|| "Medium".to_owned());
+    if title.is_empty() {
+        return Err(ApiError::bad_request("Task title is required."));
+    }
+    if description.chars().count() > 10_000 {
+        return Err(ApiError::bad_request(
+            "Task description must be 10,000 characters or fewer.",
+        ));
+    }
+    if !TASK_STATUSES.contains(&status.as_str()) {
+        return Err(ApiError::bad_request("Invalid task status."));
+    }
+    if !TASK_PRIORITIES.contains(&priority.as_str()) {
+        return Err(ApiError::bad_request("Invalid task priority."));
+    }
+    if let Some(project_id) = input.project_id {
+        if sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM projects WHERE id = $1 AND workspace_id = $2",
+        )
+        .bind(project_id)
+        .bind(workspace.id)
+        .fetch_optional(&state.pool)
+        .await?
+        .is_none()
+        {
+            return Err(ApiError::bad_request(
+                "The selected project is not in this workspace.",
+            ));
+        }
+    }
+    let task_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    )
+    .bind(input.project_id)
+    .bind(workspace.id)
+    .bind(title)
+    .bind(description)
+    .bind(status)
+    .bind(priority)
+    .bind(input.due_date)
+    .fetch_one(&state.pool)
+    .await?;
+    let task = get_task(&state.pool, task_id, workspace.id).await?;
+    Ok((StatusCode::CREATED, Json(task)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskUpdate {
+    title: Option<String>,
+    description: Option<String>,
+    status: Option<String>,
+    priority: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_nullable_string")]
+    due_date: Option<Option<String>>,
+}
+
+async fn update_task(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<TaskUpdate>,
+) -> Result<Json<TaskView>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let existing = get_task(&state.pool, task_id, workspace.id).await?;
+    let title = input.title.unwrap_or(existing.title).trim().to_owned();
+    let description = input.description.unwrap_or(existing.description);
+    let status = input.status.unwrap_or(existing.status);
+    let priority = input.priority.unwrap_or(existing.priority);
+    let due_date = input.due_date.unwrap_or(existing.due_date);
+    if title.is_empty() {
+        return Err(ApiError::bad_request("Task title is required."));
+    }
+    if description.chars().count() > 10_000 {
+        return Err(ApiError::bad_request(
+            "Task description must be 10,000 characters or fewer.",
+        ));
+    }
+    if !TASK_STATUSES.contains(&status.as_str()) {
+        return Err(ApiError::bad_request("Invalid task status."));
+    }
+    if !TASK_PRIORITIES.contains(&priority.as_str()) {
+        return Err(ApiError::bad_request("Invalid task priority."));
+    }
+    sqlx::query(
+        "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, updated_at = to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+         WHERE id = $6 AND workspace_id = $7",
+    )
+    .bind(title)
+    .bind(description)
+    .bind(status)
+    .bind(priority)
+    .bind(due_date)
+    .bind(task_id)
+    .bind(workspace.id)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(get_task(&state.pool, task_id, workspace.id).await?))
+}
+
+async fn delete_task(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let result = sqlx::query("DELETE FROM tasks WHERE id = $1 AND workspace_id = $2")
+        .bind(task_id)
+        .bind(workspace.id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::not_found("Task not found."));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}

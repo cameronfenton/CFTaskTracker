@@ -1,0 +1,143 @@
+import { test, expect } from '@playwright/test';
+
+const testAccount = { name: 'CFTaskTracker Test', email: 'cftasktracker.e2e@example.test', password: 'CFTaskTracker-E2E-Pass-2026!' };
+
+async function signInForTest(page) {
+  await page.goto('/');
+  await page.evaluate(async (account) => {
+    const base = 'http://localhost:5002';
+    const send = (path, body, workspaceId) => fetch(`${base}${path}`, {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', ...(workspaceId ? { 'X-Workspace-ID': String(workspaceId) } : {}) }, body: JSON.stringify(body),
+    });
+    let response = await send('/api/auth/login', { email: account.email, password: account.password });
+    if (response.status === 401) response = await send('/api/auth/register', account);
+    if (!response.ok) throw new Error(`Could not prepare the test account (${response.status}).`);
+    const session = await response.json();
+    const workspaceId = session.activeWorkspaceId;
+    const tasksResponse = await fetch(`${base}/api/tasks?limit=100`, { credentials: 'include', headers: { 'X-Workspace-ID': String(workspaceId) } });
+    const tasks = await tasksResponse.json();
+    if ((tasks.items || []).length === 0) {
+      await send('/api/tasks', { title: 'E2E starter task', description: 'Ready for board checks', status: 'Backlog', priority: 'Medium' }, workspaceId);
+    }
+  }, testAccount);
+  await page.goto('/');
+  await page.waitForSelector('[data-testid="task-board"]');
+}
+
+test.beforeEach(async ({ page }) => signInForTest(page));
+
+test('should display the correct number of columns', async ({ page }) => {
+  await page.goto('/');
+
+  // Wait for the Kanban board to mount
+  await page.waitForSelector('[data-testid="task-board"]', { timeout: 300000 });
+
+  // Count the number of columns using the deterministic Playwright selector.
+  const columnCount = await page.$$eval('[data-testid="kanban-column"]', columns => columns.length);
+
+  // Assert that all six Kanban columns are present.
+  expect(columnCount).toBe(6);
+});
+
+test('creates a new task and verifies it appears in the Backlog column', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForSelector('[data-testid="task-board"]');
+
+  // Open the task creation form
+  await page.getByText('Add Task').click();
+
+  // Fill in the task form fields
+  await page.getByPlaceholder('Task title').fill('Playwright Test Task');
+  await page.getByPlaceholder('Description').fill('Created by Playwright');
+
+  // Submit the form
+  await page.getByRole('button', { name: 'Create Task' }).click();
+
+  // Wait for the task card to render
+  await page.waitForSelector('[data-testid="task-card"]');
+
+  // The Backlog column is the first kanban-column in DOM order
+  const backlogColumn = page.locator('[data-testid="kanban-column"]').nth(0);
+  const createdCard = backlogColumn.locator('[data-testid="task-card"]').filter({ hasText: 'Playwright Test Task' });
+  await expect(createdCard).toBeVisible();
+});
+
+test('filters tasks by search query and priority', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForSelector('[data-testid="task-card"]');
+
+  // Read the first task card to derive a search term and its priority
+  const firstCard = await page.locator('[data-testid="task-card"]').first();
+  const titleText = await firstCard.locator('[data-testid="task-card-title"]').innerText();
+  const descriptionText = await firstCard.locator('[data-testid="task-card-description"]').innerText();
+  const priorityText = await firstCard.locator('[data-testid="task-card-priority"]').innerText();
+  const cardText = `${titleText} ${descriptionText} ${priorityText}`;
+  const searchQuery = cardText.trim().split(/\s+/)[0];
+
+  // Type the search query into the toolbar search input
+  await page.getByTestId('task-search').fill(searchQuery);
+
+  // Click the matching priority filter button inside the priority-filters container
+  const priorityFilters = page.locator('[data-testid="priority-filters"]');
+  const priorityMatch = cardText.match(/Priority:\s*(\w+)/);
+  const priority = priorityMatch ? priorityMatch[1] : 'Medium';
+  await priorityFilters.getByText(priority, { exact: true }).click();
+
+  // Verify at least one filtered card remains and it matches the query
+  const filteredCards = page.locator('[data-testid="task-card"]');
+  const filteredCount = await filteredCards.count();
+  expect(filteredCount).toBeGreaterThan(0);
+
+  const firstFilteredCard = await filteredCards.first();
+  const firstFilteredTitle = await firstFilteredCard.locator('[data-testid="task-card-title"]').innerText();
+  const firstFilteredDescription = await firstFilteredCard.locator('[data-testid="task-card-description"]').innerText();
+  const firstFiltered = `${firstFilteredTitle} ${firstFilteredDescription}`;
+  expect(firstFiltered.toLowerCase()).toContain(searchQuery.toLowerCase());
+});
+
+test('switches themes and remembers dark mode', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.brand strong')).toHaveText('CFTaskTracker');
+  await expect.poll(() => page.locator('.app-shell').evaluate((element) => getComputedStyle(element).backgroundColor)).toBe('rgb(244, 250, 247)');
+  const toggle = page.getByTestId('theme-toggle');
+  await toggle.click();
+  await expect(page.locator('.app-shell')).toHaveAttribute('data-theme', 'dark');
+  await expect.poll(() => page.locator('.app-shell').evaluate((element) => getComputedStyle(element).backgroundColor)).toBe('rgb(8, 25, 35)');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await page.reload();
+  await expect(page.locator('.app-shell')).toHaveAttribute('data-theme', 'dark');
+});
+
+test('moves a task between columns by dragging it', async ({ page }) => {
+  await page.goto('/');
+  const sourceColumn = page.locator('[data-testid="kanban-column"]').nth(0);
+  const card = sourceColumn.locator('[data-testid="task-card"]').first();
+  await expect(card).toBeVisible();
+  const taskId = await card.getAttribute('data-task-id');
+  const handle = card.locator('.drag-handle');
+  const source = await handle.boundingBox();
+  const destination = await page.locator('[data-testid="kanban-column"]').nth(2).boundingBox();
+  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(destination.x + destination.width / 2, destination.y + 100, { steps: 12 });
+  await page.mouse.up();
+  const movedCard = page.locator(`[data-testid="kanban-column"] [data-task-id="${taskId}"]`);
+  await expect(movedCard.locator('.task-status-dropdown')).toHaveValue('In Progress');
+});
+
+test('stacks the board cleanly on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.waitForSelector('[data-testid="kanban-column"]');
+  const layout = await page.evaluate(() => ({
+    viewportWidth: document.documentElement.clientWidth,
+    pageWidth: document.documentElement.scrollWidth,
+    columns: [...document.querySelectorAll('[data-testid="kanban-column"]')].slice(0, 2).map((column) => {
+      const rect = column.getBoundingClientRect();
+      return { left: rect.left, top: rect.top, width: rect.width };
+    }),
+  }));
+  expect(layout.pageWidth).toBeLessThanOrEqual(layout.viewportWidth);
+  expect(layout.columns[1].top).toBeGreaterThan(layout.columns[0].top);
+  expect(layout.columns[0].width).toBeGreaterThan(320);
+});

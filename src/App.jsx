@@ -1,0 +1,265 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import './App.css';
+import AuthScreen from './AuthScreen';
+import KanbanBoard from './KanbanBoard';
+import TaskForm from './TaskForm';
+import WorkspaceMembersModal from './WorkspaceMembersModal';
+
+const API_BASE = import.meta.env.VITE_API_BASE || (import.meta.env.PROD ? window.location.origin : 'http://localhost:5002');
+const GITHUB_REPOSITORY_URL = (import.meta.env.VITE_GITHUB_REPOSITORY_URL || 'https://github.com/OWNER/CFTaskTracker').replace(/\/+$/, '');
+const featureRequestUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=feature_request.md`;
+const bugReportUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=bug_report.md`;
+const priorities = ['Lowest', 'Low', 'Medium', 'High', 'Highest', 'Urgent'];
+
+async function apiFetch(path, options = {}) {
+  const { workspaceId, ...requestOptions } = options;
+  const headers = {
+    ...(requestOptions.headers || {}),
+    ...(workspaceId ? { 'X-Workspace-ID': String(workspaceId) } : {}),
+  };
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...requestOptions, headers, credentials: 'include', cache: 'no-store',
+  });
+  if (response.status === 204) return null;
+  const data = (response.headers.get('content-type') || '').includes('application/json') ? await response.json() : null;
+  if (!response.ok) {
+    const error = new Error(data?.error || `Request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+export default function App() {
+  const [authStatus, setAuthStatus] = useState('checking');
+  const [user, setUser] = useState(null);
+  const [workspaces, setWorkspaces] = useState([]);
+  const [workspaceId, setWorkspaceId] = useState(null);
+  const [selectedProject, setSelectedProject] = useState('');
+  const [tasks, setTasks] = useState([]);
+  const [taskTotal, setTaskTotal] = useState(0);
+  const [nextCursor, setNextCursor] = useState(null);
+  const [query, setQuery] = useState('');
+  const [priorityFilters, setPriorityFilters] = useState([]);
+  const [sortBy, setSortBy] = useState('none');
+  const [showForm, setShowForm] = useState(false);
+  const [showTeam, setShowTeam] = useState(false);
+  const [showWorkspaceForm, setShowWorkspaceForm] = useState(false);
+  const [workspaceName, setWorkspaceName] = useState('');
+  const [workspaceError, setWorkspaceError] = useState('');
+  const [toast, setToast] = useState(null);
+  const [theme, setTheme] = useState(() => {
+    try { return localStorage.getItem('cftasktracker-theme') || 'light'; } catch { return 'light'; }
+  });
+  const loadSequence = useRef(0);
+  const inviteHandled = useRef(false);
+  const inviteToken = useMemo(() => new URLSearchParams(window.location.search).get('invite') || '', []);
+
+  const notify = useCallback((message, type = 'success') => {
+    setToast({ message, type });
+    window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  const acceptSession = useCallback((payload) => {
+    const nextWorkspaces = payload.workspaces || [];
+    setUser(payload.user);
+    setWorkspaces(nextWorkspaces);
+    let preferred = 0;
+    try { preferred = Number(localStorage.getItem('cf-active-workspace')); } catch { /* Storage may be disabled. */ }
+    const selected = nextWorkspaces.find((workspace) => workspace.id === payload.activeWorkspaceId)
+      || nextWorkspaces.find((workspace) => workspace.id === preferred)
+      || nextWorkspaces[0];
+    setWorkspaceId(selected?.id || null);
+    setAuthStatus('signedIn');
+    if (window.location.search) window.history.replaceState({}, '', window.location.pathname);
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem('cftasktracker-theme', theme); } catch { /* Storage may be unavailable. */ }
+  }, [theme]);
+
+  useEffect(() => {
+    apiFetch('/api/auth/me').then(async (session) => {
+      if (!inviteToken) return acceptSession(session);
+      if (inviteHandled.current) return;
+      inviteHandled.current = true;
+      try {
+        const accepted = await apiFetch('/api/invitations/accept', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ inviteToken }),
+        });
+        acceptSession(accepted);
+      } catch (error) {
+        acceptSession(session);
+        notify(error.message || 'Could not accept this invitation.', 'error');
+      }
+    }).catch(() => setAuthStatus('signedOut'));
+  }, [acceptSession, inviteToken, notify]);
+
+  const loadTasks = useCallback(async (append = false, cursor = null) => {
+    if (!workspaceId) return;
+    const sequence = ++loadSequence.current;
+    const params = new URLSearchParams({ limit: '100' });
+    if (append && cursor) params.set('cursor', String(cursor));
+    try {
+      const result = await apiFetch(`/api/tasks?${params.toString()}`, { workspaceId });
+      if (sequence !== loadSequence.current) return;
+      setTasks((current) => append ? [...current, ...(result.items || [])] : (result.items || []));
+      setTaskTotal(result.total || 0);
+      setNextCursor(result.nextCursor || null);
+    } catch (error) {
+      if (error.status === 401) {
+        setUser(null);
+        setAuthStatus('signedOut');
+      } else notify(error.message || 'Could not load tasks.', 'error');
+    }
+  }, [workspaceId, notify]);
+
+  useEffect(() => {
+    if (authStatus !== 'signedIn' || !workspaceId) return undefined;
+    try { localStorage.setItem('cf-active-workspace', String(workspaceId)); } catch { /* Storage may be unavailable. */ }
+    setTasks([]);
+    setTaskTotal(0);
+    setNextCursor(null);
+    loadTasks(false);
+    apiFetch('/api/projects', { workspaceId }).then((data) => {
+      const items = Array.isArray(data) ? data : [];
+      setSelectedProject((current) => items.some((project) => String(project.id) === String(current)) ? current : String(items[0]?.id || ''));
+    }).catch((error) => {
+      if (error.status === 401) setAuthStatus('signedOut');
+    });
+    return () => { loadSequence.current += 1; };
+  }, [authStatus, workspaceId, loadTasks]);
+
+  const visibleTasks = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    let result = tasks.filter((task) => {
+      const matchesSearch = !search || [task.title, task.description, task.priority, task.status]
+        .some((value) => String(value || '').toLowerCase().includes(search));
+      const matchesPriority = priorityFilters.length === 0 || priorityFilters.includes(task.priority);
+      return matchesSearch && matchesPriority;
+    });
+    if (sortBy !== 'none') {
+      result = [...result].sort((a, b) => {
+        if (sortBy === 'title') return String(a.title || '').localeCompare(String(b.title || ''));
+        if (sortBy === 'priority') return priorities.indexOf(a.priority) - priorities.indexOf(b.priority);
+        const left = String(sortBy === 'dueDate' ? a.dueDate || '9999-12-31' : a.createdAt || '');
+        const right = String(sortBy === 'dueDate' ? b.dueDate || '9999-12-31' : b.createdAt || '');
+        return left.localeCompare(right);
+      });
+    }
+    return result;
+  }, [tasks, query, priorityFilters, sortBy]);
+
+  const createTask = async (newTask) => {
+    const payload = { ...newTask, ...(selectedProject ? { projectId: selectedProject } : {}) };
+    try {
+      const created = await apiFetch('/api/tasks', {
+        workspaceId, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      setTasks((current) => [...current, created]);
+      setTaskTotal((count) => count + 1);
+      notify('Task created');
+    } catch (error) { notify(error.message || 'Could not create task.', 'error'); }
+  };
+
+  const updateTask = async (updatedTask) => {
+    const originalTask = tasks.find((task) => task.id === updatedTask.id);
+    setTasks((current) => current.map((task) => task.id === updatedTask.id ? updatedTask : task));
+    try {
+      await apiFetch(`/api/tasks/${encodeURIComponent(updatedTask.id)}`, {
+        workspaceId, method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatedTask),
+      });
+      notify('Task updated');
+    } catch (error) {
+      if (originalTask) setTasks((current) => current.map((task) => task.id === updatedTask.id ? originalTask : task));
+      notify(error.message || 'Could not update task.', 'error');
+    }
+  };
+
+  const deleteTask = async (task) => {
+    setTasks((current) => current.filter((item) => item.id !== task.id));
+    setTaskTotal((count) => Math.max(0, count - 1));
+    try {
+      await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}`, { workspaceId, method: 'DELETE' });
+      notify('Task deleted');
+    } catch (error) { notify(error.message || 'Could not delete task.', 'error'); await loadTasks(false); }
+  };
+
+  const createWorkspace = async (event) => {
+    event.preventDefault();
+    setWorkspaceError('');
+    try {
+      const created = await apiFetch('/api/workspaces', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: workspaceName }),
+      });
+      setWorkspaces((current) => [...current, created]);
+      setWorkspaceId(created.id);
+      setSelectedProject('');
+      setWorkspaceName('');
+      setShowWorkspaceForm(false);
+      notify('Workspace created');
+    } catch (error) { setWorkspaceError(error.message); }
+  };
+
+  const signOut = async () => {
+    try { await apiFetch('/api/auth/logout', { method: 'POST' }); } catch { /* Always clear local state. */ }
+    setUser(null);
+    setWorkspaces([]);
+    setWorkspaceId(null);
+    setTasks([]);
+    setAuthStatus('signedOut');
+  };
+
+  const clearFilters = () => { setQuery(''); setPriorityFilters([]); setSortBy('none'); };
+  const progressCount = tasks.filter((task) => task.status === 'In Progress').length;
+  const doneCount = tasks.filter((task) => task.status === 'Done Complete').length;
+  const activeWorkspace = workspaces.find((workspace) => workspace.id === workspaceId);
+
+  if (authStatus === 'checking') return <main className="auth-page"><div className="auth-loading">Opening your workspace…</div></main>;
+  if (authStatus !== 'signedIn') return <AuthScreen onAuthenticate={acceptSession} apiRequest={apiFetch} inviteToken={inviteToken} theme={theme} />;
+
+  return (
+    <main className={`app-shell ${theme === 'dark' ? 'theme-dark' : ''}`} data-theme={theme}>
+      <header className="app-header">
+        <a className="brand" href="/" aria-label="CFTaskTracker home"><span className="brand-mark" aria-hidden="true">CF</span><span><strong>CFTaskTracker</strong><small>Project workspace</small></span></a>
+        <div className="header-actions">
+          <label className="project-select-wrap workspace-select-wrap" aria-label="Select workspace">
+            <span className="sr-only">Workspace</span>
+            <select aria-label="Select workspace" value={workspaceId || ''} onChange={(event) => { setTasks([]); setSelectedProject(''); setWorkspaceId(Number(event.target.value)); }}>
+              {workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+            </select>
+          </label>
+          <button type="button" className="button button-quiet workspace-create-button" onClick={() => setShowWorkspaceForm(true)}>New workspace</button>
+          <button type="button" className="button button-quiet team-button" onClick={() => setShowTeam(true)}>People</button>
+          <button className="button button-quiet theme-toggle" type="button" data-testid="theme-toggle" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-pressed={theme === 'dark'} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}><span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span><span className="theme-toggle-label">{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span></button>
+          <span className="user-chip" title={user.email}><span className="user-avatar">{user.name.slice(0, 1).toUpperCase()}</span><span className="user-name">{user.name}</span></span>
+          <button type="button" className="button button-quiet sign-out-button" onClick={signOut}>Sign out</button>
+          <button type="button" className="button button-primary" data-testid="add-task-button" onClick={() => setShowForm(true)}><span aria-hidden="true">＋</span> Add Task</button>
+        </div>
+      </header>
+
+      <section className="workspace">
+        <div className="page-heading">
+          <div><p className="eyebrow">{activeWorkspace?.name || 'YOUR WORKSPACE'}</p><h1>Good work starts here.</h1><p className="page-subtitle">Plan, prioritize, and keep your projects moving.</p></div>
+          <section className="summary-cards" aria-label="Task summary"><div className="summary-card"><span>Workspace tasks</span><strong>{taskTotal}</strong></div><div className="summary-card"><span>In progress · loaded</span><strong>{progressCount}</strong></div><div className="summary-card"><span>Completed · loaded</span><strong>{doneCount}</strong></div></section>
+        </div>
+
+        <section className="board-toolbar" aria-label="Board tools">
+          <div className="search-field"><span aria-hidden="true">⌕</span><input data-testid="task-search" type="search" value={query} placeholder="Search loaded tasks..." aria-label="Search tasks" onChange={(event) => setQuery(event.target.value)} /></div>
+          <fieldset className="priority-filters" data-testid="priority-filters"><legend className="sr-only">Filter by priority</legend>{priorities.map((priority) => <button type="button" key={priority} className={`filter-chip ${priorityFilters.includes(priority) ? 'is-active' : ''}`} aria-pressed={priorityFilters.includes(priority)} onClick={() => setPriorityFilters((current) => current.includes(priority) ? current.filter((item) => item !== priority) : [...current, priority])}>{priority}</button>)}</fieldset>
+          <select className="sort-select" aria-label="Sort tasks by" value={sortBy} onChange={(event) => setSortBy(event.target.value)}><option value="none">Sort: Default</option><option value="dueDate">Due date</option><option value="priority">Priority</option><option value="created">Date created</option><option value="title">Title</option></select>
+          {(query || priorityFilters.length > 0 || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
+        </section>
+
+        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskDelete={deleteTask} /></section>
+        {nextCursor && <div className="load-more-wrap"><button type="button" className="button button-quiet" onClick={() => loadTasks(true, nextCursor)}>Load more tasks ({tasks.length} of {taskTotal})</button></div>}
+        <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
+      </section>
+
+      {showForm && <div className="modal-backdrop"><TaskForm onCreate={createTask} onClose={() => setShowForm(false)} /></div>}
+      {showTeam && activeWorkspace && <WorkspaceMembersModal workspace={activeWorkspace} apiRequest={apiFetch} onClose={() => setShowTeam(false)} />}
+      {showWorkspaceForm && <div className="modal-backdrop"><form className="task-form-modal workspace-create-modal" onSubmit={createWorkspace}><h2>Create a workspace</h2><label>Workspace name<input required minLength="2" maxLength="80" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Studio North" /></label>{workspaceError && <p role="alert">{workspaceError}</p>}<button type="submit">Create workspace</button><button type="button" onClick={() => setShowWorkspaceForm(false)}>Cancel</button></form></div>}
+      {toast && <div className={`toast toast-${toast.type}`} data-testid="toast" role="status" aria-live="polite">{toast.message}</div>}
+    </main>
+  );
+}

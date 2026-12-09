@@ -1,0 +1,48 @@
+# JavaScript dependencies and generated output
+/node_modules/
+/build/
+/dist/
+/coverage/
+/test-results/
+/playwright-report/
+/backend/target/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local databases and SQLite sidecar files
+*.db
+*.sqlite
+*.sqlite-*
+*.sqlite3
+
+# Logs, editor files, and temporary work copies
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.bak
+*.clean
+*.new
+.DS_Store
+Thumbs.db
+
+# Private workstation instructions and obsolete root-level copies.
+/.clinerules
+/AGENTS.md
+/skills.md
+/todo.md
+/newStyle.txt
+/seed_db.js
+/App.js
+/index.js
+/GitLogModal.js
+/TaskCard.js
+/TaskDetailsModal.js
+/TaskList.js
+/TaskService.js
+/task_states.js
