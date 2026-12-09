@@ -88,6 +88,12 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
             "/api/projects/{id}",
             put(update_project).delete(delete_project),
         )
+        .route("/api/sprints", get(list_sprints).post(create_sprint))
+        .route(
+            "/api/sprints/{id}",
+            put(update_sprint).delete(delete_sprint),
+        )
+        .route("/api/sprints/{id}/burndown", get(sprint_burndown))
         .route("/api/tasks", get(list_tasks).post(create_task))
         .route(
             "/api/tasks/{id}",
@@ -1488,6 +1494,7 @@ struct TaskView {
     parent_task_id: Option<i64>,
     subtask_count: i64,
     subtask_done_count: i64,
+    sprint_id: Option<i64>,
 }
 
 const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
@@ -1497,7 +1504,8 @@ const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '')
          (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.id) AS comment_count,
          t.parent_task_id,
          (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id) AS subtask_count,
-         (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id AND c.status = 'Done Complete') AS subtask_done_count
+         (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id AND c.status = 'Done Complete') AS subtask_done_count,
+         t.sprint_id
          FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id";
 
 #[derive(Deserialize)]
@@ -1617,6 +1625,8 @@ struct TaskCreate {
     labels: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_nullable_id")]
     parent_task_id: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_id")]
+    sprint_id: Option<Option<i64>>,
 }
 
 const TASK_STATUSES: [&str; 6] = [
@@ -1809,10 +1819,14 @@ async fn create_task(
     if let Some(parent_id) = parent_task_id {
         validate_parent_task(&state.pool, workspace.id, parent_id, None).await?;
     }
+    let sprint_id = input.sprint_id.flatten();
+    if let Some(sprint) = sprint_id {
+        validate_sprint_membership(&state.pool, workspace.id, sprint).await?;
+    }
     let created_detail = format!("Created as {issue_type} ({priority})");
     let task_id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date, assignee_id, issue_type, parent_task_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+        "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date, assignee_id, issue_type, parent_task_id, sprint_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
     )
     .bind(input.project_id)
     .bind(workspace.id)
@@ -1824,6 +1838,7 @@ async fn create_task(
     .bind(input.assignee_id)
     .bind(issue_type)
     .bind(parent_task_id)
+    .bind(sprint_id)
     .fetch_one(&state.pool)
     .await?;
     for label in &labels {
@@ -1862,6 +1877,8 @@ struct TaskUpdate {
     labels: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_nullable_id")]
     parent_task_id: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_id")]
+    sprint_id: Option<Option<i64>>,
 }
 
 async fn update_task(
@@ -1974,6 +1991,13 @@ async fn update_task(
         let new_label = task_parent_label(&state.pool, parent_task_id).await;
         changes.push(format!("parent task: {} → {}", old_label, new_label));
     }
+    let sprint_id = match input.sprint_id {
+        Some(sprint) => sprint,
+        None => existing.sprint_id,
+    };
+    if let Some(sprint) = sprint_id {
+        validate_sprint_membership(&state.pool, workspace.id, sprint).await?;
+    }
     let title = input.title.unwrap_or(existing.title).trim().to_owned();
     let description = input.description.unwrap_or(existing.description);
     let status = input.status.unwrap_or(existing.status);
@@ -2013,9 +2037,9 @@ async fn update_task(
     }
     let mut transaction = state.pool.begin().await?;
     sqlx::query(
-        "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, assignee_id = $6, issue_type = $7, parent_task_id = $8,
+        "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, assignee_id = $6, issue_type = $7, parent_task_id = $8, sprint_id = $9,
          updated_at = to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
-         WHERE id = $9 AND workspace_id = $10",
+         WHERE id = $10 AND workspace_id = $11",
     )
     .bind(title)
     .bind(description)
@@ -2025,6 +2049,7 @@ async fn update_task(
     .bind(assignee_id)
     .bind(issue_type)
     .bind(parent_task_id)
+    .bind(sprint_id)
     .bind(task_id)
     .bind(workspace.id)
     .execute(&mut *transaction)
@@ -2217,4 +2242,318 @@ async fn list_task_activity(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(activity))
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct SprintView {
+    id: i64,
+    name: String,
+    goal: String,
+    starts_on: Option<String>,
+    ends_on: Option<String>,
+    status: String,
+    created_at: String,
+    task_count: i64,
+    done_count: i64,
+}
+
+const SPRINT_SELECT_SQL: &str = "SELECT s.id, s.name, s.goal, s.starts_on, s.ends_on, s.status, s.created_at,
+         (SELECT COUNT(*) FROM tasks t WHERE t.sprint_id = s.id) AS task_count,
+         (SELECT COUNT(*) FROM tasks t WHERE t.sprint_id = s.id AND t.status = 'Done Complete') AS done_count
+         FROM sprints s";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SprintInput {
+    name: Option<String>,
+    goal: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_nullable_string")]
+    starts_on: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_string")]
+    ends_on: Option<Option<String>>,
+    status: Option<String>,
+}
+
+const SPRINT_STATUSES: [&str; 3] = ["planning", "active", "completed"];
+
+fn is_iso_date(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    parts.next().is_none()
+        && year.len() == 4
+        && month.len() == 2
+        && day.len() == 2
+        && [year, month, day]
+            .iter()
+            .all(|part| part.bytes().all(|byte| byte.is_ascii_digit()))
+        && month
+            .parse::<u32>()
+            .is_ok_and(|value| (1..=12).contains(&value))
+        && day
+            .parse::<u32>()
+            .is_ok_and(|value| (1..=31).contains(&value))
+}
+
+fn validate_sprint_window(starts_on: Option<&str>, ends_on: Option<&str>) -> Result<(), ApiError> {
+    if let Some(starts_on) = starts_on {
+        if !is_iso_date(starts_on) {
+            return Err(ApiError::bad_request(
+                "Sprint start date must use the YYYY-MM-DD format.",
+            ));
+        }
+    }
+    if let Some(ends_on) = ends_on {
+        if !is_iso_date(ends_on) {
+            return Err(ApiError::bad_request(
+                "Sprint end date must use the YYYY-MM-DD format.",
+            ));
+        }
+    }
+    if let (Some(starts_on), Some(ends_on)) = (starts_on, ends_on) {
+        if starts_on > ends_on {
+            return Err(ApiError::bad_request(
+                "Sprint end date must not be before the start date.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn validate_sprint_membership(
+    pool: &PgPool,
+    workspace_id: i64,
+    sprint_id: i64,
+) -> Result<(), ApiError> {
+    let exists =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM sprints WHERE id = $1 AND workspace_id = $2")
+            .bind(sprint_id)
+            .bind(workspace_id)
+            .fetch_optional(pool)
+            .await?;
+    if exists.is_none() {
+        return Err(ApiError::bad_request(
+            "The selected sprint is not in this workspace.",
+        ));
+    }
+    Ok(())
+}
+
+async fn get_sprint(
+    pool: &PgPool,
+    sprint_id: i64,
+    workspace_id: i64,
+) -> Result<SprintView, ApiError> {
+    sqlx::query_as::<_, SprintView>(&format!(
+        "{SPRINT_SELECT_SQL} WHERE s.id = $1 AND s.workspace_id = $2"
+    ))
+    .bind(sprint_id)
+    .bind(workspace_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Sprint not found."))
+}
+
+async fn list_sprints(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<SprintView>>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let sprints = sqlx::query_as::<_, SprintView>(&format!(
+        "{SPRINT_SELECT_SQL} WHERE s.workspace_id = $1 ORDER BY s.id"
+    ))
+    .bind(workspace.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(sprints))
+}
+
+async fn create_sprint(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<SprintInput>,
+) -> Result<(StatusCode, Json<SprintView>), ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let name = input.name.unwrap_or_default().trim().to_owned();
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err(ApiError::bad_request(
+            "Sprint name must be 1–80 characters.",
+        ));
+    }
+    let goal = input.goal.unwrap_or_default();
+    if goal.chars().count() > 2_000 {
+        return Err(ApiError::bad_request(
+            "Sprint goal must be 2,000 characters or fewer.",
+        ));
+    }
+    let starts_on = input.starts_on.flatten();
+    let ends_on = input.ends_on.flatten();
+    validate_sprint_window(starts_on.as_deref(), ends_on.as_deref())?;
+    let sprint_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO sprints (workspace_id, name, goal, starts_on, ends_on)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(workspace.id)
+    .bind(name)
+    .bind(goal)
+    .bind(starts_on)
+    .bind(ends_on)
+    .fetch_one(&state.pool)
+    .await?;
+    let sprint = get_sprint(&state.pool, sprint_id, workspace.id).await?;
+    Ok((StatusCode::CREATED, Json(sprint)))
+}
+
+async fn delete_sprint(
+    Path(sprint_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let result = sqlx::query("DELETE FROM sprints WHERE id = $1 AND workspace_id = $2")
+        .bind(sprint_id)
+        .bind(workspace.id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::not_found("Sprint not found."));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn update_sprint(
+    Path(sprint_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<SprintInput>,
+) -> Result<Json<SprintView>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let existing = get_sprint(&state.pool, sprint_id, workspace.id).await?;
+    let name = input
+        .name
+        .unwrap_or_else(|| existing.name.clone())
+        .trim()
+        .to_owned();
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err(ApiError::bad_request(
+            "Sprint name must be 1–80 characters.",
+        ));
+    }
+    let goal = match input.goal {
+        Some(goal) => goal,
+        None => existing.goal.clone(),
+    };
+    if goal.chars().count() > 2_000 {
+        return Err(ApiError::bad_request(
+            "Sprint goal must be 2,000 characters or fewer.",
+        ));
+    }
+    let starts_on = match input.starts_on {
+        Some(starts) => starts,
+        None => existing.starts_on,
+    };
+    let ends_on = match input.ends_on {
+        Some(ends) => ends,
+        None => existing.ends_on,
+    };
+    validate_sprint_window(starts_on.as_deref(), ends_on.as_deref())?;
+    let status = input.status.unwrap_or(existing.status);
+    if !SPRINT_STATUSES.contains(&status.as_str()) {
+        return Err(ApiError::bad_request("Invalid sprint status."));
+    }
+    sqlx::query(
+        "UPDATE sprints SET name = $1, goal = $2, starts_on = $3, ends_on = $4, status = $5
+         WHERE id = $6 AND workspace_id = $7",
+    )
+    .bind(name)
+    .bind(goal)
+    .bind(starts_on)
+    .bind(ends_on)
+    .bind(status)
+    .bind(sprint_id)
+    .bind(workspace.id)
+    .execute(&state.pool)
+    .await?;
+    let sprint = get_sprint(&state.pool, sprint_id, workspace.id).await?;
+    Ok(Json(sprint))
+}
+
+async fn sprint_burndown(
+    Path(sprint_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let sprint = get_sprint(&state.pool, sprint_id, workspace.id).await?;
+    let Some(starts_on) = sprint.starts_on.clone() else {
+        return Ok(Json(
+            json!({ "scope": sprint.task_count, "startsOn": null, "endsOn": null, "days": [] }),
+        ));
+    };
+    let Some(ends_on) = sprint.ends_on.clone() else {
+        return Ok(Json(
+            json!({ "scope": sprint.task_count, "startsOn": starts_on, "endsOn": null, "days": [] }),
+        ));
+    };
+    let day_rows = sqlx::query_scalar::<_, String>(
+        "SELECT to_char(day, 'YYYY-MM-DD')
+         FROM generate_series($1::date, LEAST($2::date, $1::date + 180), '1 day') AS day",
+    )
+    .bind(&starts_on)
+    .bind(&ends_on)
+    .fetch_all(&state.pool)
+    .await?;
+    // Completion day per sprint task: the first "Done Complete" transition
+    // logged in the activity history, falling back to updated_at when no
+    // transition was recorded (e.g. completed before Phase 3 shipped).
+    let mut completed_days: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT ON (a.task_id) substr(a.created_at, 1, 10)
+         FROM task_activity a JOIN tasks t ON t.id = a.task_id
+         WHERE t.sprint_id = $1 AND a.action = 'updated' AND a.detail LIKE '%→ Done Complete%'
+         ORDER BY a.task_id, a.id",
+    )
+    .bind(sprint_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let fallback_days = sqlx::query_scalar::<_, String>(
+        "SELECT substr(t.updated_at, 1, 10)
+         FROM tasks t
+         WHERE t.sprint_id = $1 AND t.status = 'Done Complete'
+           AND NOT EXISTS (
+               SELECT 1 FROM task_activity a
+               WHERE a.task_id = t.id AND a.action = 'updated' AND a.detail LIKE '%→ Done Complete%'
+           )",
+    )
+    .bind(sprint_id)
+    .fetch_all(&state.pool)
+    .await?;
+    completed_days.extend(fallback_days);
+    completed_days.sort();
+    let scope = sprint.task_count;
+    let total_days = day_rows.len();
+    let mut days = Vec::new();
+    for (index, day) in day_rows.iter().enumerate() {
+        let completed = completed_days
+            .iter()
+            .filter(|done| done.as_str() <= day.as_str())
+            .count() as i64;
+        let remaining = (scope - completed).max(0);
+        let ideal = if total_days > 1 {
+            let span = (total_days - 1) as f64;
+            (((scope as f64) * (span - index as f64) / span) * 10.0).round() / 10.0
+        } else {
+            0.0
+        };
+        days.push(json!({ "date": day, "ideal": ideal, "remaining": remaining }));
+    }
+    Ok(Json(
+        json!({ "scope": scope, "startsOn": starts_on, "endsOn": ends_on, "days": days }),
+    ))
 }

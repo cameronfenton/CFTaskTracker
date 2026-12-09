@@ -3,12 +3,13 @@ import { useState } from 'react';
 const priorityOptions = ['Lowest', 'Low', 'Medium', 'High', 'Highest', 'Urgent'];
 const issueTypeOptions = ['Task', 'Bug', 'Story', 'Epic'];
 
-const TaskForm = ({ onCreate, onClose, members = [] }) => {
+const TaskForm = ({ onCreate, onClose, members = [], sprints = [] }) => {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState('Medium');
   const [issueType, setIssueType] = useState('Task');
   const [assigneeId, setAssigneeId] = useState('');
+  const [sprintId, setSprintId] = useState('');
   const [labelsText, setLabelsText] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [validationError, setValidationError] = useState('');
@@ -68,6 +69,7 @@ const TaskForm = ({ onCreate, onClose, members = [] }) => {
       status: 'Backlog',
       issueType,
       assigneeId: assigneeId ? Number(assigneeId) : null,
+      sprintId: sprintId ? Number(sprintId) : null,
       labels,
     };
 
@@ -96,6 +98,12 @@ const TaskForm = ({ onCreate, onClose, members = [] }) => {
         <option value="">Unassigned</option>
         {members.map((member) => (
           <option key={member.id} value={member.id}>{member.name}</option>
+        ))}
+      </select>
+      <select data-testid="task-form-sprint" aria-label="Sprint" value={sprintId} onChange={(e) => { setSprintId(e.target.value); setValidationError(''); }}>
+        <option value="">No sprint</option>
+        {sprints.map((sprint) => (
+          <option key={sprint.id} value={sprint.id}>{sprint.name}</option>
         ))}
       </select>
       <input data-testid="task-form-labels" type="text" placeholder="Labels (comma separated)" aria-label="Labels" value={labelsText} onChange={(e) => { setLabelsText(e.target.value); setValidationError(''); }} />

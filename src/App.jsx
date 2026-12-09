@@ -4,6 +4,7 @@ import AuthScreen from './AuthScreen';
 import KanbanBoard from './KanbanBoard';
 import TaskForm from './TaskForm';
 import TaskDetailsModal from './TaskDetailsModal';
+import SprintModal from './SprintModal';
 import WorkspaceMembersModal from './WorkspaceMembersModal';
 
 const API_BASE = import.meta.env.VITE_API_BASE || (import.meta.env.PROD ? window.location.origin : 'http://localhost:5002');
@@ -52,6 +53,9 @@ export default function App() {
   const [showWorkspaceForm, setShowWorkspaceForm] = useState(false);
   const [workspaceName, setWorkspaceName] = useState('');
   const [workspaceError, setWorkspaceError] = useState('');
+  const [sprints, setSprints] = useState([]);
+  const [sprintFilter, setSprintFilter] = useState('');
+  const [showSprints, setShowSprints] = useState(false);
   const [projects, setProjects] = useState([]);
   const [showProjectForm, setShowProjectForm] = useState(false);
   const [projectFormId, setProjectFormId] = useState(null);
@@ -137,6 +141,18 @@ export default function App() {
     }
   }, [workspaceId]);
 
+  const loadSprints = useCallback(async () => {
+    if (!workspaceId) return;
+    try {
+      const data = await apiFetch('/api/sprints', { workspaceId });
+      const items = Array.isArray(data) ? data : [];
+      setSprints(items);
+      setSprintFilter((current) => items.some((sprint) => String(sprint.id) === current) ? current : '');
+    } catch (error) {
+      if (error.status === 401) setAuthStatus('signedOut');
+    }
+  }, [workspaceId]);
+
   useEffect(() => {
     if (authStatus !== 'signedIn' || !workspaceId) return undefined;
     try { localStorage.setItem('cf-active-workspace', String(workspaceId)); } catch { /* Storage may be unavailable. */ }
@@ -145,13 +161,16 @@ export default function App() {
     setNextCursor(null);
     setMembers([]);
     setProjects([]);
+    setSprints([]);
+    setSprintFilter('');
     loadTasks(false);
     loadProjects();
+    loadSprints();
     apiFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/members`, { workspaceId }).then((data) => {
       setMembers(Array.isArray(data?.members) ? data.members : []);
     }).catch(() => setMembers([]));
     return () => { loadSequence.current += 1; };
-  }, [authStatus, workspaceId, loadTasks, loadProjects]);
+  }, [authStatus, workspaceId, loadTasks, loadProjects, loadSprints]);
 
   const visibleTasks = useMemo(() => {
     const search = query.trim().toLowerCase();
@@ -160,7 +179,9 @@ export default function App() {
         .some((value) => String(value || '').toLowerCase().includes(search));
       const matchesPriority = priorityFilters.length === 0 || priorityFilters.includes(task.priority);
       const matchesIssueType = !issueTypeFilter || task.issueType === issueTypeFilter;
-      return matchesSearch && matchesPriority && matchesIssueType;
+      const matchesSprint = !sprintFilter
+        || (sprintFilter === 'none' ? !task.sprintId : String(task.sprintId) === sprintFilter);
+      return matchesSearch && matchesPriority && matchesIssueType && matchesSprint;
     });
     if (sortBy !== 'none') {
       result = [...result].sort((a, b) => {
@@ -172,7 +193,7 @@ export default function App() {
       });
     }
     return result;
-  }, [tasks, query, priorityFilters, issueTypeFilter, sortBy]);
+  }, [tasks, query, priorityFilters, issueTypeFilter, sprintFilter, sortBy]);
 
   const createTask = async (newTask) => {
     const payload = { ...newTask, ...(selectedProject ? { projectId: selectedProject } : {}) };
@@ -279,7 +300,7 @@ export default function App() {
     setAuthStatus('signedOut');
   };
 
-  const clearFilters = () => { setQuery(''); setPriorityFilters([]); setIssueTypeFilter(''); setSortBy('none'); };
+  const clearFilters = () => { setQuery(''); setPriorityFilters([]); setIssueTypeFilter(''); setSprintFilter(''); setSortBy('none'); };
   const progressCount = tasks.filter((task) => task.status === 'In Progress').length;
   const doneCount = tasks.filter((task) => task.status === 'Done Complete').length;
   const activeWorkspace = workspaces.find((workspace) => workspace.id === workspaceId);
@@ -294,7 +315,7 @@ export default function App() {
         <div className="header-actions">
           <label className="project-select-wrap workspace-select-wrap" aria-label="Select workspace">
             <span className="sr-only">Workspace</span>
-            <select aria-label="Select workspace" value={workspaceId || ''} onChange={(event) => { setTasks([]); setSelectedProject(''); setWorkspaceId(Number(event.target.value)); }}>
+            <select aria-label="Select workspace" value={workspaceId || ''} onChange={(event) => { setTasks([]); setSelectedProject(''); setSprints([]); setSprintFilter(''); setWorkspaceId(Number(event.target.value)); }}>
               {workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
             </select>
           </label>
@@ -313,6 +334,7 @@ export default function App() {
           )}
           <button type="button" className="button button-quiet workspace-create-button" data-testid="new-project-button" onClick={() => openProjectForm()}>New project</button>
           <button type="button" className="button button-quiet workspace-create-button" onClick={() => setShowWorkspaceForm(true)}>New workspace</button>
+          <button type="button" className="button button-quiet sprints-button" data-testid="sprints-button" onClick={() => setShowSprints(true)}>Sprints</button>
           <button type="button" className="button button-quiet team-button" onClick={() => setShowTeam(true)}>People</button>
           <button className="button button-quiet theme-toggle" type="button" data-testid="theme-toggle" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-pressed={theme === 'dark'} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}><span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span><span className="theme-toggle-label">{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span></button>
           <span className="user-chip" title={user.email}><span className="user-avatar">{user.name.slice(0, 1).toUpperCase()}</span><span className="user-name">{user.name}</span></span>
@@ -332,7 +354,8 @@ export default function App() {
           <fieldset className="priority-filters" data-testid="priority-filters"><legend className="sr-only">Filter by priority</legend>{priorities.map((priority) => <button type="button" key={priority} className={`filter-chip ${priorityFilters.includes(priority) ? 'is-active' : ''}`} aria-pressed={priorityFilters.includes(priority)} onClick={() => setPriorityFilters((current) => current.includes(priority) ? current.filter((item) => item !== priority) : [...current, priority])}>{priority}</button>)}</fieldset>
           <select className="sort-select" aria-label="Sort tasks by" value={sortBy} onChange={(event) => setSortBy(event.target.value)}><option value="none">Sort: Default</option><option value="dueDate">Due date</option><option value="priority">Priority</option><option value="created">Date created</option><option value="title">Title</option></select>
           <select className="issue-type-select" data-testid="issue-type-filters" aria-label="Filter by issue type" value={issueTypeFilter} onChange={(event) => setIssueTypeFilter(event.target.value)}><option value="">All types</option>{issueTypes.map((issueType) => <option key={issueType} value={issueType}>{issueType}</option>)}</select>
-          {(query || priorityFilters.length > 0 || issueTypeFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
+          <select className="issue-type-select" data-testid="sprint-filter" aria-label="Filter by sprint" value={sprintFilter} onChange={(event) => setSprintFilter(event.target.value)}><option value="">All sprints</option><option value="none">No sprint</option>{sprints.map((sprint) => <option key={sprint.id} value={String(sprint.id)}>{sprint.name}</option>)}</select>
+          {(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
         </section>
 
         <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskDelete={deleteTask} onTaskOpen={setOpenTask} /></section>
@@ -340,8 +363,9 @@ export default function App() {
         <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
       </section>
 
-      {showForm && <div className="modal-backdrop"><TaskForm members={members} onCreate={createTask} onClose={() => setShowForm(false)} /></div>}
+      {showForm && <div className="modal-backdrop"><TaskForm members={members} sprints={sprints} onCreate={createTask} onClose={() => setShowForm(false)} /></div>}
       {openTask && <div className="modal-backdrop"><TaskDetailsModal task={openTask} workspaceId={workspaceId} apiRequest={apiFetch} onClose={() => setOpenTask(null)} /></div>}
+      {showSprints && <div className="modal-backdrop"><SprintModal sprints={sprints} workspaceId={workspaceId} apiRequest={apiFetch} onSprintsChanged={loadSprints} onClose={() => setShowSprints(false)} /></div>}
       {showTeam && activeWorkspace && <WorkspaceMembersModal workspace={activeWorkspace} apiRequest={apiFetch} onClose={() => setShowTeam(false)} />}
       {showWorkspaceForm && <div className="modal-backdrop"><form className="task-form-modal workspace-create-modal" onSubmit={createWorkspace}><h2>Create a workspace</h2><label>Workspace name<input required minLength="2" maxLength="80" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Studio North" /></label>{workspaceError && <p role="alert">{workspaceError}</p>}<button type="submit">Create workspace</button><button type="button" onClick={() => setShowWorkspaceForm(false)}>Cancel</button></form></div>}
       {showProjectForm && <div className="modal-backdrop"><form className="task-form-modal workspace-create-modal" data-testid="project-form-modal" onSubmit={submitProjectForm}><h2>{projectFormId ? 'Edit project' : 'Create a project'}</h2><label>Project name<input data-testid="project-name-input" required minLength="2" maxLength="80" value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Studio North" /></label><label>Description<input maxLength="2000" value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} placeholder="What is this project about?" /></label>{projectError && <p role="alert">{projectError}</p>}<button type="submit" data-testid="project-submit-button">{projectFormId ? 'Save project' : 'Create project'}</button><button type="button" onClick={() => setShowProjectForm(false)}>Cancel</button></form></div>}
