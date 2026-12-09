@@ -6,8 +6,12 @@ import TaskForm from './TaskForm';
 import TaskDetailsModal from './TaskDetailsModal';
 import SprintModal from './SprintModal';
 import WorkspaceMembersModal from './WorkspaceMembersModal';
+import { friendlyFetchError } from './requestError';
 
-const API_BASE = import.meta.env.VITE_API_BASE || (import.meta.env.PROD ? window.location.origin : 'http://localhost:5002');
+// In development the Vite dev server proxies /api to the backend (vite.config.mjs),
+// so the API base stays relative and the app works from any origin — including
+// http://<tailscale-ip>:3001 — without CORS. Set VITE_API_BASE to override.
+const API_BASE = import.meta.env.VITE_API_BASE || (import.meta.env.PROD ? window.location.origin : '');
 const GITHUB_REPOSITORY_URL = (import.meta.env.VITE_GITHUB_REPOSITORY_URL || 'https://github.com/OWNER/CFTaskTracker').replace(/\/+$/, '');
 const featureRequestUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=feature_request.md`;
 const bugReportUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=bug_report.md`;
@@ -26,9 +30,14 @@ async function apiFetch(path, options = {}) {
     ...(requestOptions.headers || {}),
     ...(workspaceId ? { 'X-Workspace-ID': String(workspaceId) } : {}),
   };
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...requestOptions, headers, credentials: 'include', cache: 'no-store',
-  });
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...requestOptions, headers, credentials: 'include', cache: 'no-store',
+    });
+  } catch (error) {
+    throw friendlyFetchError(error, API_BASE);
+  }
   if (response.status === 204) return null;
   const data = (response.headers.get('content-type') || '').includes('application/json') ? await response.json() : null;
   if (!response.ok) {
@@ -331,10 +340,15 @@ export default function App() {
 
   const downloadExport = async (format) => {
     try {
-      const response = await fetch(`${API_BASE}/api/export/tasks?format=${format}`, {
-        credentials: 'include', cache: 'no-store',
-        headers: workspaceId ? { 'X-Workspace-ID': String(workspaceId) } : {},
-      });
+      let response;
+      try {
+        response = await fetch(`${API_BASE}/api/export/tasks?format=${format}`, {
+          credentials: 'include', cache: 'no-store',
+          headers: workspaceId ? { 'X-Workspace-ID': String(workspaceId) } : {},
+        });
+      } catch (error) {
+        throw friendlyFetchError(error, API_BASE);
+      }
       if (!response.ok) {
         const data = await response.json().catch(() => null);
         throw new Error(data?.error || `Export failed (${response.status})`);

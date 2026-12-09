@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { friendlyFetchError } from './requestError';
 
 const issueTypeClass = (issueType) => String(issueType || 'task').toLowerCase().replace(/\s+/g, '-');
 const priorityClass = (priority) => String(priority || 'medium').toLowerCase().replace(/\s+/g, '-');
@@ -133,10 +134,15 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
 
   const downloadAttachment = async (attachment) => {
     try {
-      const response = await fetch(`${apiBase}/api/tasks/${task.id}/attachments/${attachment.id}/download`, {
-        credentials: 'include',
-        headers: { 'X-Workspace-ID': String(workspaceId) },
-      });
+      let response;
+      try {
+        response = await fetch(`${apiBase}/api/tasks/${task.id}/attachments/${attachment.id}/download`, {
+          credentials: 'include',
+          headers: { 'X-Workspace-ID': String(workspaceId) },
+        });
+      } catch (error) {
+        throw friendlyFetchError(error, apiBase);
+      }
       if (!response.ok) {
         const data = await response.json().catch(() => null);
         throw new Error(data?.error || `Download failed (${response.status})`);
