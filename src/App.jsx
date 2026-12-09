@@ -292,6 +292,31 @@ export default function App() {
     } catch (error) { setWorkspaceError(error.message); }
   };
 
+  const downloadExport = async (format) => {
+    try {
+      const response = await fetch(`${API_BASE}/api/export/tasks?format=${format}`, {
+        credentials: 'include', cache: 'no-store',
+        headers: workspaceId ? { 'X-Workspace-ID': String(workspaceId) } : {},
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(data?.error || `Export failed (${response.status})`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `cftasktracker-tasks.${format}`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      notify(`Exported tasks as ${format.toUpperCase()}`);
+    } catch (error) {
+      notify(error.message || 'Could not export tasks.', 'error');
+    }
+  };
+
   const signOut = async () => {
     try { await apiFetch('/api/auth/logout', { method: 'POST' }); } catch { /* Always clear local state. */ }
     setUser(null);
@@ -335,6 +360,13 @@ export default function App() {
           )}
           <button type="button" className="button button-quiet workspace-create-button" data-testid="new-project-button" onClick={() => openProjectForm()}>New project</button>
           <button type="button" className="button button-quiet workspace-create-button" onClick={() => setShowWorkspaceForm(true)}>New workspace</button>
+          <details className="export-menu" data-testid="export-menu">
+            <summary className="button button-quiet" data-testid="export-button">Export</summary>
+            <div className="export-menu-panel">
+              <button type="button" data-testid="export-csv-button" onClick={() => downloadExport('csv')}>Download CSV</button>
+              <button type="button" data-testid="export-json-button" onClick={() => downloadExport('json')}>Download JSON</button>
+            </div>
+          </details>
           <button type="button" className="button button-quiet sprints-button" data-testid="sprints-button" onClick={() => setShowSprints(true)}>Sprints</button>
           <button type="button" className="button button-quiet team-button" onClick={() => setShowTeam(true)}>People</button>
           <button className="button button-quiet theme-toggle" type="button" data-testid="theme-toggle" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-pressed={theme === 'dark'} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}><span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span><span className="theme-toggle-label">{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span></button>

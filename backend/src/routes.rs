@@ -111,6 +111,7 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         )
         .route("/api/tasks/{id}/activity", get(list_task_activity))
         .route("/api/tasks/{id}/subtasks", get(list_task_subtasks))
+        .route("/api/export/tasks", get(export_tasks))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
@@ -263,6 +264,16 @@ mod tests {
             .await
             .unwrap();
         pool.close().await;
+    }
+
+    #[test]
+    fn csv_fields_quote_and_escape_only_when_needed() {
+        use super::csv_field;
+        assert_eq!(csv_field("plain value"), "plain value");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("line\nbreak"), "\"line\nbreak\"");
+        assert_eq!(csv_field("tab\tinside"), "tab\tinside");
     }
 }
 
@@ -2475,6 +2486,149 @@ async fn list_task_activity(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(activity))
+}
+
+#[derive(FromRow)]
+struct ExportTaskRow {
+    id: i64,
+    title: String,
+    description: String,
+    status: String,
+    priority: String,
+    issue_type: String,
+    due_date: Option<String>,
+    created_at: String,
+    updated_at: String,
+    project_name: Option<String>,
+    assignee_name: Option<String>,
+    labels: String,
+    sprint_name: Option<String>,
+    comment_count: i64,
+    subtask_count: i64,
+    parent_task_id: Option<i64>,
+}
+
+const EXPORT_TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type,
+         t.due_date, t.created_at, t.updated_at,
+         p.name AS project_name, u.display_name AS assignee_name,
+         COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels,
+         s.name AS sprint_name,
+         (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.id) AS comment_count,
+         (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id) AS subtask_count,
+         t.parent_task_id
+         FROM tasks t
+         LEFT JOIN projects p ON p.id = t.project_id
+         LEFT JOIN users u ON u.id = t.assignee_id
+         LEFT JOIN sprints s ON s.id = t.sprint_id";
+
+/// Quotes a CSV field only when required, doubling embedded quotes.
+fn csv_field(value: &str) -> String {
+    if value.contains(['"', ',', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportQuery {
+    format: Option<String>,
+}
+
+async fn export_tasks(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ExportQuery>,
+) -> Result<Response, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let format = query.format.as_deref().unwrap_or("csv").to_ascii_lowercase();
+    if !["csv", "json"].contains(&format.as_str()) {
+        return Err(ApiError::bad_request("Choose the csv or json export format."));
+    }
+    let rows = sqlx::query_as::<_, ExportTaskRow>(&format!(
+        "{EXPORT_TASK_SELECT_SQL} WHERE t.workspace_id = $1 ORDER BY t.id LIMIT 5000"
+    ))
+    .bind(workspace.id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    if format == "json" {
+        let exported_at = sqlx::query_scalar::<_, String>(
+            "SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')",
+        )
+        .fetch_one(&state.pool)
+        .await?;
+        let tasks = rows
+            .iter()
+            .map(|row| {
+                json!({
+                    "id": row.id,
+                    "title": row.title,
+                    "description": row.description,
+                    "status": row.status,
+                    "priority": row.priority,
+                    "issueType": row.issue_type,
+                    "dueDate": row.due_date,
+                    "createdAt": row.created_at,
+                    "updatedAt": row.updated_at,
+                    "project": row.project_name,
+                    "assignee": row.assignee_name,
+                    "labels": row.labels,
+                    "sprint": row.sprint_name,
+                    "commentCount": row.comment_count,
+                    "subtaskCount": row.subtask_count,
+                    "parentTaskId": row.parent_task_id,
+                })
+            })
+            .collect::<Vec<_>>();
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "exportedAt": exported_at, "count": tasks.len(), "tasks": tasks })),
+        )
+            .into_response());
+    }
+
+    // A UTF-8 BOM keeps Excel from mangling non-ASCII titles and labels.
+    let mut csv = "\u{feff}".to_owned();
+    csv.push_str("id,title,description,status,priority,issueType,dueDate,createdAt,updatedAt,project,assignee,labels,sprint,commentCount,subtaskCount,parentTaskId\n");
+    for row in &rows {
+        csv.push_str(
+            &[
+                row.id.to_string(),
+                csv_field(&row.title),
+                csv_field(&row.description),
+                csv_field(&row.status),
+                csv_field(&row.priority),
+                csv_field(&row.issue_type),
+                csv_field(row.due_date.as_deref().unwrap_or("")),
+                csv_field(&row.created_at),
+                csv_field(&row.updated_at),
+                csv_field(row.project_name.as_deref().unwrap_or("")),
+                csv_field(row.assignee_name.as_deref().unwrap_or("")),
+                csv_field(&row.labels),
+                csv_field(row.sprint_name.as_deref().unwrap_or("")),
+                row.comment_count.to_string(),
+                row.subtask_count.to_string(),
+                row.parent_task_id.map_or(String::new(), |id| id.to_string()),
+            ]
+            .join(","),
+        );
+        csv.push('\n');
+    }
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"cftasktracker-tasks.csv\"",
+            ),
+        ],
+        csv,
+    )
+        .into_response())
 }
 
 #[derive(Serialize, FromRow)]

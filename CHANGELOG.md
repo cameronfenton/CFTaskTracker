@@ -4,6 +4,7 @@ User-facing changes are recorded here. This project follows Semantic Versioning:
 
 ## Unreleased
 
+- Added task data export: an **Export** menu in the board header downloads every task in the active workspace as CSV (UTF-8 with BOM for Excel, properly quoted/escaped) or JSON, including project, assignee, labels, sprint, comment/subtask counts, and parent links. API: `GET /api/export/tasks?format=csv|json` (up to 5,000 tasks per export).
 - Added self-service password reset: a "Forgot password?" link on the sign-in screen emails a single-use reset link (1-hour expiry, delivered through the same optional SMTP settings as invitations) when `SMTP_HOST` is configured; the request endpoint never reveals whether an account exists. Opening the link shows a choose-a-new-password form; completing a reset upgrades the account to argon2id and signs out all existing sessions. API: `POST /api/auth/forgot-password` and `POST /api/auth/reset-password`.
 
 ## [0.2.0] - 2026-12-09
