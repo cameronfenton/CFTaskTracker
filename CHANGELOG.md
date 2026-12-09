@@ -2,7 +2,7 @@
 
 User-facing changes are recorded here. This project follows Semantic Versioning: patch releases fix bugs, minor releases add backward-compatible features, and major releases mark incompatible changes.
 
-## Unreleased
+## [0.3.0] - 2026-12-09
 
 - Fixed task deletion leaving uploaded attachment files behind on disk: deleting a task (or any task that has subtasks with attachments) now removes the stored files along with their database rows.
 - Added in-app notifications: a bell in the board header shows an unread badge and a dropdown feed of recent activity — when you are assigned a task, when someone comments on a task assigned to you, and when a workspace member @mentions you in a comment (matching display names and email handles). Clicking an entry marks it read; "Mark all read" clears the badge. The feed refreshes every 60 seconds. API: `GET /api/notifications` and `POST /api/notifications/{id}/read` / `POST /api/notifications` (mark all read).
