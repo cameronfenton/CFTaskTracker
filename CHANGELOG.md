@@ -4,6 +4,9 @@ User-facing changes are recorded here. This project follows Semantic Versioning:
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-09
+
+- Added end-to-end coverage for the sprint burndown chart: a Playwright spec seeds a dated sprint and tasks, completes some of them, and verifies the rendered chart (series geometry, accessible summary, table view, hover tooltip) plus the board sprint filter.
 - Added personal access tokens (PAT): create, list, and revoke API tokens from `POST/GET /api/tokens` and `DELETE /api/tokens/{id}`. Tokens authenticate with `Authorization: Bearer <token>` or an `X-API-Token` header on any authenticated endpoint, take precedence over session cookies, and are rejected with `401` once revoked. Only a SHA-256 hash is stored; the plaintext token is returned once at creation, and each token records a display prefix and `lastUsedAt`.
 - Added optional invitation email delivery: when `SMTP_HOST` is configured, workspace invitations are sent by email (STARTTLS by default) and the response reports `emailSent`; delivery failures are logged and never block the invite, whose URL is always returned. Setup and PAT usage are documented in `OPERATIONS.md`.
 - Added sprints: create sprints (name, goal, start/end dates) from a new Sprints dialog, move them between planning/active/completed, delete them (their tasks stay in the workspace), assign tasks to a sprint from the create-task form, and filter the board by sprint. Each sprint shows a burndown chart (remaining vs. ideal over the sprint window) with a hover tooltip, direct labels, and an accessible table view. API: `GET/POST /api/sprints` and `PUT/DELETE /api/sprints/{id}`; `GET /api/sprints/{id}/burndown` computes scope, ideal, and remaining per day; `POST /api/tasks` and `PUT /api/tasks/{id}` accept `sprintId`; task responses now include `sprintId`.
