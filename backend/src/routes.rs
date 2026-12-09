@@ -89,12 +89,16 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
             put(update_project).delete(delete_project),
         )
         .route("/api/tasks", get(list_tasks).post(create_task))
-        .route("/api/tasks/{id}", put(update_task).delete(delete_task))
+        .route(
+            "/api/tasks/{id}",
+            get(get_task_route).put(update_task).delete(delete_task),
+        )
         .route(
             "/api/tasks/{id}/comments",
             get(list_task_comments).post(create_task_comment),
         )
         .route("/api/tasks/{id}/activity", get(list_task_activity))
+        .route("/api/tasks/{id}/subtasks", get(list_task_subtasks))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
@@ -1481,7 +1485,20 @@ struct TaskView {
     assignee_name: Option<String>,
     labels: String,
     comment_count: i64,
+    parent_task_id: Option<i64>,
+    subtask_count: i64,
+    subtask_done_count: i64,
 }
+
+const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
+         t.created_at, t.updated_at, t.project_id, t.workspace_id, t.assignee_id,
+         u.display_name AS assignee_name,
+         COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels,
+         (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.id) AS comment_count,
+         t.parent_task_id,
+         (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id) AS subtask_count,
+         (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id AND c.status = 'Done Complete') AS subtask_done_count
+         FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1509,15 +1526,9 @@ async fn list_tasks(
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(0)
         .max(0);
-    let rows = sqlx::query_as::<_, TaskView>(
-        "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
-         t.created_at, t.updated_at, t.project_id, t.workspace_id, t.assignee_id,
-         u.display_name AS assignee_name,
-         COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels,
-         (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.id) AS comment_count
-         FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id
-         WHERE t.workspace_id = $1 AND t.id > $2 ORDER BY t.id LIMIT $3",
-    )
+    let rows = sqlx::query_as::<_, TaskView>(&format!(
+        "{TASK_SELECT_SQL} WHERE t.workspace_id = $1 AND t.id > $2 ORDER BY t.id LIMIT $3"
+    ))
     .bind(workspace.id)
     .bind(cursor)
     .bind(limit + 1)
@@ -1604,6 +1615,8 @@ struct TaskCreate {
     assignee_id: Option<i64>,
     issue_type: Option<String>,
     labels: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_id")]
+    parent_task_id: Option<Option<i64>>,
 }
 
 const TASK_STATUSES: [&str; 6] = [
@@ -1664,16 +1677,68 @@ fn truncate_activity_text(text: &str, max_chars: usize) -> String {
     }
 }
 
-async fn get_task(pool: &PgPool, task_id: i64, workspace_id: i64) -> Result<TaskView, ApiError> {
-    sqlx::query_as::<_, TaskView>(
-        "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
-         t.created_at, t.updated_at, t.project_id, t.workspace_id, t.assignee_id,
-         u.display_name AS assignee_name,
-         COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels,
-         (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.id) AS comment_count
-         FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id
-         WHERE t.id = $1 AND t.workspace_id = $2",
+async fn get_task_route(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<TaskView>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let task = get_task(&state.pool, task_id, workspace.id).await?;
+    Ok(Json(task))
+}
+
+async fn validate_parent_task(
+    pool: &PgPool,
+    workspace_id: i64,
+    parent_task_id: i64,
+    excluding_task_id: Option<i64>,
+) -> Result<(), ApiError> {
+    if excluding_task_id == Some(parent_task_id) {
+        return Err(ApiError::bad_request("A task cannot be its own parent."));
+    }
+    let parent = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT parent_task_id FROM tasks WHERE id = $1 AND workspace_id = $2",
     )
+    .bind(parent_task_id)
+    .bind(workspace_id)
+    .fetch_optional(pool)
+    .await?;
+    match parent {
+        None => {
+            return Err(ApiError::bad_request(
+                "The selected parent task is not in this workspace.",
+            ));
+        }
+        Some(existing_parent) => {
+            if existing_parent.is_some() {
+                return Err(ApiError::bad_request(
+                    "Subtasks cannot have their own subtasks.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn task_parent_label(pool: &PgPool, task_id: Option<i64>) -> String {
+    match task_id {
+        Some(id) => sqlx::query_scalar::<_, String>("SELECT title FROM tasks WHERE id = $1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .map(|title| format!("\"{}\"", truncate_activity_text(&title, 40)))
+            .unwrap_or_else(|| "none".to_owned()),
+        None => "none".to_owned(),
+    }
+}
+
+async fn get_task(pool: &PgPool, task_id: i64, workspace_id: i64) -> Result<TaskView, ApiError> {
+    sqlx::query_as::<_, TaskView>(&format!(
+        "{TASK_SELECT_SQL} WHERE t.id = $1 AND t.workspace_id = $2"
+    ))
     .bind(task_id)
     .bind(workspace_id)
     .fetch_optional(pool)
@@ -1740,10 +1805,14 @@ async fn create_task(
             ));
         }
     }
+    let parent_task_id = input.parent_task_id.flatten();
+    if let Some(parent_id) = parent_task_id {
+        validate_parent_task(&state.pool, workspace.id, parent_id, None).await?;
+    }
     let created_detail = format!("Created as {issue_type} ({priority})");
     let task_id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date, assignee_id, issue_type)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+        "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date, assignee_id, issue_type, parent_task_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
     )
     .bind(input.project_id)
     .bind(workspace.id)
@@ -1754,6 +1823,7 @@ async fn create_task(
     .bind(input.due_date)
     .bind(input.assignee_id)
     .bind(issue_type)
+    .bind(parent_task_id)
     .fetch_one(&state.pool)
     .await?;
     for label in &labels {
@@ -1790,6 +1860,8 @@ struct TaskUpdate {
     assignee_id: Option<Option<i64>>,
     issue_type: Option<String>,
     labels: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_id")]
+    parent_task_id: Option<Option<i64>>,
 }
 
 async fn update_task(
@@ -1882,6 +1954,26 @@ async fn update_task(
             ));
         }
     }
+    let parent_task_id = match input.parent_task_id {
+        Some(parent) => parent,
+        None => existing.parent_task_id,
+    };
+    if parent_task_id != existing.parent_task_id {
+        if let Some(new_parent) = parent_task_id {
+            if new_parent == task_id {
+                return Err(ApiError::bad_request("A task cannot be its own parent."));
+            }
+            if existing.subtask_count > 0 {
+                return Err(ApiError::bad_request(
+                    "Tasks that already have subtasks cannot become subtasks.",
+                ));
+            }
+            validate_parent_task(&state.pool, workspace.id, new_parent, Some(task_id)).await?;
+        }
+        let old_label = task_parent_label(&state.pool, existing.parent_task_id).await;
+        let new_label = task_parent_label(&state.pool, parent_task_id).await;
+        changes.push(format!("parent task: {} → {}", old_label, new_label));
+    }
     let title = input.title.unwrap_or(existing.title).trim().to_owned();
     let description = input.description.unwrap_or(existing.description);
     let status = input.status.unwrap_or(existing.status);
@@ -1921,9 +2013,9 @@ async fn update_task(
     }
     let mut transaction = state.pool.begin().await?;
     sqlx::query(
-        "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, assignee_id = $6, issue_type = $7,
+        "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, assignee_id = $6, issue_type = $7, parent_task_id = $8,
          updated_at = to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
-         WHERE id = $8 AND workspace_id = $9",
+         WHERE id = $9 AND workspace_id = $10",
     )
     .bind(title)
     .bind(description)
@@ -1932,6 +2024,7 @@ async fn update_task(
     .bind(due_date)
     .bind(assignee_id)
     .bind(issue_type)
+    .bind(parent_task_id)
     .bind(task_id)
     .bind(workspace.id)
     .execute(&mut *transaction)
@@ -2088,6 +2181,23 @@ async fn create_task_comment(
     .fetch_one(&state.pool)
     .await?;
     Ok((StatusCode::CREATED, Json(comment)))
+}
+
+async fn list_task_subtasks(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<TaskView>>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    let subtasks = sqlx::query_as::<_, TaskView>(&format!(
+        "{TASK_SELECT_SQL} WHERE t.parent_task_id = $1 ORDER BY t.id"
+    ))
+    .bind(task_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(subtasks))
 }
 
 async fn list_task_activity(

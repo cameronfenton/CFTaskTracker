@@ -18,18 +18,23 @@ const activitySentence = (entry) => {
 const TaskDetailsModal = ({ task, workspaceId, apiRequest, onClose }) => {
   const [comments, setComments] = useState([]);
   const [activity, setActivity] = useState([]);
+  const [subtasks, setSubtasks] = useState([]);
   const [draft, setDraft] = useState('');
+  const [subtaskDraft, setSubtaskDraft] = useState('');
+  const [submittingSubtask, setSubmittingSubtask] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const loadDiscussion = useCallback(async () => {
     try {
-      const [commentList, activityList] = await Promise.all([
+      const [commentList, activityList, subtaskList] = await Promise.all([
         apiRequest(`/api/tasks/${task.id}/comments`, { workspaceId }),
         apiRequest(`/api/tasks/${task.id}/activity`, { workspaceId }),
+        apiRequest(`/api/tasks/${task.id}/subtasks`, { workspaceId }),
       ]);
       setComments(commentList);
       setActivity(activityList);
+      setSubtasks(subtaskList);
     } catch (loadError) {
       setError(loadError.message);
     }
@@ -62,6 +67,31 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, onClose }) => {
     }
   };
 
+  const submitSubtask = async (event) => {
+    event.preventDefault();
+    const title = subtaskDraft.trim();
+    if (!title) {
+      setError('Subtask title cannot be empty.');
+      return;
+    }
+    setSubmittingSubtask(true);
+    try {
+      await apiRequest('/api/tasks', {
+        method: 'POST',
+        workspaceId,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, parentTaskId: task.id }),
+      });
+      setSubtaskDraft('');
+      setError('');
+      await loadDiscussion();
+    } catch (subtaskError) {
+      setError(subtaskError.message);
+    } finally {
+      setSubmittingSubtask(false);
+    }
+  };
+
   const labels = taskLabels(task);
 
   return (
@@ -82,6 +112,22 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, onClose }) => {
           {labels.map((label) => <span key={label} className="task-label">{label}</span>)}
         </div>
       )}
+      <section className="task-details-section">
+        <h3>Subtasks</h3>
+        <ul className="subtask-list" data-testid="task-subtask-list">
+          {subtasks.length ? subtasks.map((subtask) => (
+            <li key={subtask.id} className={subtask.status === 'Done Complete' ? 'is-done' : ''} data-testid="task-subtask-item">
+              <span className="subtask-status" aria-hidden="true">{subtask.status === 'Done Complete' ? '✓' : '○'}</span>
+              <span className="subtask-title">{subtask.title}</span>
+              <span className="comment-meta">{subtask.status}</span>
+            </li>
+          )) : <li className="task-details-empty">No subtasks yet.</li>}
+        </ul>
+        <form className="subtask-form" data-testid="task-subtask-form" onSubmit={submitSubtask}>
+          <input data-testid="task-subtask-input" aria-label="New subtask title" placeholder="Add a subtask…" maxLength={200} value={subtaskDraft} onChange={(event) => { setSubtaskDraft(event.target.value); setError(''); }} />
+          <button type="submit" data-testid="task-subtask-submit" disabled={submittingSubtask || !subtaskDraft.trim()}>{submittingSubtask ? 'Adding…' : 'Add subtask'}</button>
+        </form>
+      </section>
       <section className="task-details-section">
         <h3>Comments</h3>
         <ul className="comment-list" data-testid="task-comment-list">

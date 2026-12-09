@@ -4,6 +4,7 @@ User-facing changes are recorded here. This project follows Semantic Versioning:
 
 ## Unreleased
 
+- Added subtasks: create subtasks from the task details modal, see parent progress (done/total with a progress bar) on parent cards, and a `↳ Subtask` chip on subtask cards. Subtasks stay one level deep (subtasks cannot have subtasks) and are deleted with their parent. API: `GET /api/tasks/{id}` and `GET /api/tasks/{id}/subtasks` are new; `POST /api/tasks` and `PUT /api/tasks/{id}` accept `parentTaskId`; task responses now include `parentTaskId`, `subtaskCount`, and `subtaskDoneCount`.
 - Added projects: create, rename, and delete projects from the board header, filter the board by project, and link tasks to a project (deleting a project keeps its tasks). API: `GET/POST /api/projects` and `PUT/DELETE /api/projects/{id}`.
 - Added task comments: open a task from its card to read and post comments (up to 5,000 characters each), with the comment count shown on the card. API: `GET/POST /api/tasks/{id}/comments`.
 - Added task activity history: creation, field-by-field update diffs (title, status, priority, due date, issue type, assignee, labels, description), and comments are recorded per task and listed in the task details modal. API: `GET /api/tasks/{id}/activity`. Task responses now include `commentCount`.

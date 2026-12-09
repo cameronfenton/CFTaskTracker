@@ -315,6 +315,23 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .comment-form textarea { min-height: 64px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: #fbfcfe; font-family: inherit; font-size: 12.5px; line-height: 1.5; resize: vertical; }
 .comment-form button { justify-self: end; min-height: 36px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 8px; color: #fff; background: var(--accent); font-weight: 600; }
 .comment-form button:disabled { opacity: .55; }
+.subtask-chip { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 6px; color: var(--accent); background: var(--accent-soft); font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.subtask-rollup { display: grid; gap: 4px; margin-top: 9px; }
+.subtask-rollup-bar { display: block; height: 5px; overflow: hidden; border-radius: 999px; background: var(--line); }
+.subtask-rollup-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.subtask-rollup-text { color: var(--muted); font-size: 10.5px; font-weight: 600; }
+.subtask-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.subtask-list li { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; font-size: 12.5px; }
+.subtask-list li.is-done .subtask-title { color: var(--muted); text-decoration: line-through; }
+.subtask-status { color: var(--accent); font-size: 11px; }
+.subtask-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtask-form { display: flex; gap: 8px; margin-top: 9px; }
+.subtask-form input { flex: 1; min-width: 0; height: 36px; padding: 0 11px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: #fbfcfe; font-family: inherit; font-size: 12.5px; }
+.subtask-form button { min-height: 36px; padding: 0 13px; border: 1px solid var(--accent); border-radius: 8px; color: #fff; background: var(--accent); font-size: 12px; font-weight: 600; }
+.subtask-form button:disabled { opacity: .55; }
+.app-shell.theme-dark .subtask-list li { background: var(--input-surface); }
+.app-shell.theme-dark .subtask-form input { color: var(--ink); border-color: var(--line); background: var(--input-surface); }
+.app-shell.theme-dark .subtask-form button { color: #09202a; border-color: #ff8275; background: #ff8275; }
 .app-shell.theme-dark .task-details-modal { color: var(--ink); border-color: var(--line); background: var(--surface); }
 .app-shell.theme-dark .task-details-section h3 { color: #8fa0b5; }
 .app-shell.theme-dark .task-details-description,
