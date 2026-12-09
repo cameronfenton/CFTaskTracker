@@ -38,7 +38,7 @@
   --empty-line: #315463;
 }
 .app-shell.theme-dark .project-select-wrap select,
-.app-shell.theme-dark .sort-select { color: var(--ink); border-color: var(--line); background: var(--input-surface); }
+.app-shell.theme-dark .sort-select { color: var(--ink); border-color: var(--line); background-color: var(--input-surface); }
 .app-shell.theme-dark .button-quiet { color: #b8c0d1; }
 .app-shell.theme-dark .button-quiet:hover { color: var(--accent); background: #123640; }
 .app-shell.theme-dark .search-field { color: #a1abc0; border-color: var(--line); background: var(--input-surface); }
@@ -57,7 +57,7 @@
 .app-shell.theme-dark .task-card h3 { color: var(--title-color); }
 .app-shell.theme-dark .task-description,
 .app-shell.theme-dark .task-card-footer { color: var(--body-muted); }
-.app-shell.theme-dark .task-status-dropdown { color: #c6dadd; border-color: #28505d; background: #0d2531; }
+.app-shell.theme-dark .task-status-dropdown { color: #c6dadd; border-color: #28505d; background-color: #0d2531; }
 .app-shell.theme-dark .task-status-dropdown option { color: var(--ink); background: var(--surface); }
 .app-shell.theme-dark .summary-card,
 .app-shell.theme-dark .board-toolbar { border-color: var(--line); }
@@ -68,7 +68,7 @@
 .app-shell.theme-dark .task-form-modal input,
 .app-shell.theme-dark .task-form-modal select,
 .app-shell.theme-dark .task-edit-modal input,
-.app-shell.theme-dark .task-edit-modal select { color: var(--ink); border-color: var(--line); background: var(--input-surface); }
+.app-shell.theme-dark .task-edit-modal select { color: var(--ink); border-color: var(--line); background-color: var(--input-surface); }
 .app-shell.theme-dark .task-form-modal button,
 .app-shell.theme-dark .task-edit-modal button,
 .app-shell.theme-dark .task-delete-modal button { color: var(--ink); border-color: var(--line); background: var(--input-surface); }
@@ -135,6 +135,9 @@
 .user-avatar, .member-avatar { display: grid; width: 30px; height: 30px; flex: 0 0 30px; place-items: center; border-radius: 50%; color: #125e60; background: #d6efea; font-size: 12px; font-weight: 800; }
 .theme-dark .user-avatar, .theme-dark .member-avatar { color: #9bf0e6; background: #17454c; }
 .user-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Below ~1400px the avatar + email tooltip stands in for the name so the
+   header stays on one row. */
+@media (max-width: 1400px) { .user-name { display: none; } }
 .workspace-modal { width: min(100%, 760px); max-height: min(860px, 92vh); overflow: auto; padding: 25px; border: 1px solid var(--line); border-radius: 17px; color: var(--ink); background: var(--surface); box-shadow: 0 24px 70px rgba(21, 45, 50, .25); }
 .workspace-modal-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
 .workspace-modal-header .eyebrow { margin-bottom: 5px; }
@@ -164,7 +167,7 @@
 .feedback-footer a span { font-size: 10px; }
 .theme-dark .workspace-modal { border-color: var(--line); background: var(--surface); }
 .theme-dark .workspace-modal-header { border-color: var(--line); }
-.theme-dark .workspace-modal input, .theme-dark .workspace-modal select { color: var(--ink); border-color: var(--line); background: var(--input-surface); }
+.theme-dark .workspace-modal input, .theme-dark .workspace-modal select { color: var(--ink); border-color: var(--line); background-color: var(--input-surface); }
 .theme-dark .member-row { border-color: var(--line); }
 .workspace-modal-tabs { display: flex; gap: 6px; margin: 18px 0 4px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .workspace-modal-tabs button { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; border: 1px solid transparent; border-radius: 9px; color: var(--muted); background: transparent; font-size: 12px; font-weight: 700; }
@@ -174,7 +177,7 @@
 .workspace-tab-intro .workspace-section-title { margin: 0 0 4px; }
 .workspace-tab-intro p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .workspace-tab-intro > .button { flex: 0 0 auto; }
-.workspace-modal .member-row select, .org-team-members select { min-width: 100px; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--input-surface); font-size: 11px; }
+.workspace-modal .member-row select, .org-team-members select { min-width: 100px; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background-color: var(--input-surface); font-size: 11px; }
 .member-remove-danger { color: #bd5360; }
 .member-remove-danger:hover { color: #a52e40; background: rgba(203, 67, 87, .08); }
 .invite-form label, .org-create-form label, .org-edit-form label { min-width: 0; }
@@ -210,19 +213,33 @@
 .theme-dark .org-team-card { box-shadow: 0 6px 18px rgba(0, 0, 0, .15); }
 .theme-dark .member-remove-danger { color: #ff9b9b; }
 .theme-dark .member-remove-danger:hover { color: #ffc1bf; background: rgba(232, 100, 118, .12); }
-.app-header { height: auto; min-height: 76px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 24px; padding: 12px clamp(20px, 4vw, 64px); background: var(--surface); border-bottom: 1px solid var(--line); }
+.app-header { height: auto; min-height: 64px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 10px clamp(12px, 2vw, 32px); background: var(--surface); border-bottom: 1px solid var(--line); }
 .brand { display: inline-flex; align-items: center; gap: 11px; color: inherit; text-decoration: none; }
-.brand-mark { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 12px; color: #fff; background: linear-gradient(145deg, #13a9a1, #f18b77); font: 800 12px 'Manrope', sans-serif; letter-spacing: -.04em; box-shadow: 0 5px 12px rgba(22, 131, 128, .2); }
+.brand-mark { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 10px; color: #fff; background: linear-gradient(145deg, #13a9a1, #f18b77); font: 800 11px 'Manrope', sans-serif; letter-spacing: -.04em; box-shadow: 0 5px 12px rgba(22, 131, 128, .2); }
 .brand strong, .brand small { display: block; }
-.brand strong { font: 800 17px 'Manrope', sans-serif; letter-spacing: -.04em; }
-.brand small { margin-top: 2px; color: var(--muted); font-size: 11px; }
-.header-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+.brand strong { font: 800 16px 'Manrope', sans-serif; letter-spacing: -.04em; }
+.brand small { margin-top: 2px; color: var(--muted); font-size: 10px; }
+.header-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+/* Compact header controls so brand + all actions stay on a single row on
+   laptop widths; selects shrink (with truncation) before anything wraps. */
+.header-actions .button { min-height: 34px; padding: 0 9px; font-size: 12px; }
+.header-actions .project-select-wrap { flex: 0 1 auto; min-width: 0; }
+.header-actions .project-select-wrap select { height: 34px; font-size: 12px; }
+.header-actions select { max-width: 170px; }
+.header-actions select[data-testid="project-select"] { max-width: 130px; }
+.header-actions .theme-toggle { width: 34px; min-width: 34px; padding: 0; }
+/* Below laptop-narrow widths the Sign out label collapses to the same ↪ icon
+   the mobile header uses (the button keeps a title tooltip + aria-label). */
+@media (max-width: 1366px) {
+  .header-actions .sign-out-button { width: 34px; min-width: 34px; padding: 0; overflow: hidden; font-size: 0; }
+  .header-actions .sign-out-button::after { content: '↪'; font-size: 17px; }
+}
 .project-select-wrap select, .sort-select { height: 40px; padding: 0 34px 0 13px; border: 1px solid var(--line); border-radius: 10px; color: #515b70; background: #fff; }
-.button { min-height: 40px; padding: 0 15px; border: 1px solid transparent; border-radius: 10px; font-weight: 600; transition: .18s ease; }
+.button { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 15px; border: 1px solid transparent; border-radius: 10px; font-weight: 600; transition: .18s ease; }
 .button-quiet { color: #626d83; background: transparent; border-color: transparent; }
 .button-quiet:hover { color: var(--accent); background: #f4f3ff; }
-.theme-toggle { display: inline-flex; align-items: center; gap: 7px; }
-.theme-toggle > span:first-child { font-size: 17px; line-height: 1; }
+.theme-toggle { display: inline-flex; align-items: center; justify-content: center; }
+.theme-toggle > span { font-size: 16px; line-height: 1; }
 .button-primary { color: #fff; background: #087c80; box-shadow: 0 5px 12px rgba(8, 124, 128, .2); }
 .button-primary:hover { background: #06666a; transform: translateY(-1px); }
 .button-primary span { margin-right: 5px; font-size: 18px; vertical-align: -1px; }
@@ -413,7 +430,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .sprint-status-planning { color: #59657b; background: #eef1f6; }
 .sprint-status-active { color: #fff; background: var(--accent); }
 .sprint-status-completed { color: #28734b; background: #f1fbf4; }
-.sprint-modal .sprint-status-select { width: auto; min-height: 30px; margin: 0; padding: 0 6px; border: 1px solid var(--line); border-radius: 7px; color: #59647a; background: var(--surface); font-size: 11px; }
+.sprint-modal .sprint-status-select { width: auto; min-height: 30px; margin: 0; padding: 0 6px; border: 1px solid var(--line); border-radius: 7px; color: #59647a; background-color: var(--surface); font-size: 11px; }
 .sprint-modal .sprint-delete-button { width: 26px; min-width: 26px; min-height: 26px; margin: 0; padding: 0; border: 0; color: #a0a7b5; background: transparent; font-size: 20px; line-height: 1; }
 .sprint-modal .sprint-delete-button:hover { color: #c64f5b; background: #fff0f1; }
 .sprint-burndown-heading { margin: 0 0 6px; font: 800 13px 'Manrope', sans-serif; }
@@ -447,7 +464,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .app-shell.theme-dark .sprint-item { background: var(--input-surface); }
 .app-shell.theme-dark .sprint-status-planning { color: #aab4c8; background: rgba(148, 163, 184, .16); }
 .app-shell.theme-dark .sprint-status-completed { color: #7bdca4; background: rgba(16, 185, 129, .16); }
-.app-shell.theme-dark .sprint-modal .sprint-status-select { border-color: var(--line); color: #aab4c8; background: var(--surface); }
+.app-shell.theme-dark .sprint-modal .sprint-status-select { border-color: var(--line); color: #aab4c8; background-color: var(--surface); }
 .app-shell.theme-dark .sprint-modal .sprint-delete-button:hover { color: #ff9aa2; background: rgba(244, 63, 94, .12); }
 .app-shell.theme-dark .burndown-swatch-ideal { border-top-color: #8fa8b3; }
 .app-shell.theme-dark .burndown-ideal-line { stroke: #8fa8b3; }
@@ -467,8 +484,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 @media (max-width: 640px) {
   .app-header { height: auto; min-height: 68px; flex-wrap: wrap; gap: 10px; padding: 12px 16px; }
   .brand small, .project-select-wrap:not(.workspace-select-wrap), .workspace-create-button { display: none; }
-  .theme-toggle { display: inline-flex !important; width: 40px; min-width: 40px; justify-content: center; padding: 0; }
-  .theme-toggle-label { display: none; }
   .header-actions { width: 100%; justify-content: space-between; gap: 5px; flex-wrap: wrap; row-gap: 6px; }
   .brand { gap: 8px; }
   .brand strong { font-size: 14px; }
@@ -522,6 +537,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .app-header { gap: 8px; padding-inline: 12px; }
   .brand strong { font-size: 12px; }
   .brand-mark { width: 30px; height: 30px; }
-  .theme-toggle { width: 34px; min-width: 34px; }
   .button-primary { padding: 0 8px; font-size: 11px; }
+}
+/* Unified dropdown chevrons: the native select arrow sits flush against the
+   right border, which reads as cramped. A custom SVG keeps ~10px of breathing
+   room and follows the theme via --select-chevron. Lives at the end of the
+   file so its padding-right/background-image win over earlier shorthands. */
+.app-shell { --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%235a6478' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+.app-shell.theme-dark { --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239fb9c4' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+.app-shell select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 10px 6px;
 }

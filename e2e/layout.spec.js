@@ -164,6 +164,19 @@ test('shows dropdown panels as mobile bottom sheets', async ({ page }) => {
   expect(box.width).toBeGreaterThan(viewport.width - 40);
 });
 
+test('keeps the header on a single row at laptop width', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  const header = await page.locator('.app-header').boundingBox();
+  const brand = await page.locator('.brand').boundingBox();
+  const actions = await page.locator('.header-actions').boundingBox();
+  // One row = the header stays near its min-height and brand/actions overlap
+  // vertically instead of stacking on separate lines.
+  expect(header.height).toBeLessThan(72);
+  expect(brand.y).toBeLessThan(actions.y + actions.height);
+  expect(actions.y).toBeLessThan(brand.y + brand.height);
+});
+
 test('moves a task with a touch long-press drag (mobile)', async ({ page }) => {
   await page.goto('/');
   const card = page.locator('[data-testid="kanban-column"]').nth(0).locator('[data-testid="task-card"]').first();

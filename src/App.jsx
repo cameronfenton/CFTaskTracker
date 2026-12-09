@@ -421,7 +421,7 @@ export default function App() {
           </details>
           <button type="button" className="button button-quiet sprints-button" data-testid="sprints-button" onClick={() => setShowSprints(true)}>Sprints</button>
           <button type="button" className="button button-quiet team-button" onClick={() => setShowTeam(true)}>People</button>
-          <button className="button button-quiet theme-toggle" type="button" data-testid="theme-toggle" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-pressed={theme === 'dark'} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}><span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span><span className="theme-toggle-label">{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span></button>
+          <button className="button button-quiet theme-toggle" type="button" data-testid="theme-toggle" title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-pressed={theme === 'dark'} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}><span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span></button>
           <details className="notification-menu" data-testid="notification-menu">
             <summary className="icon-button notification-bell" data-testid="notification-bell" aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}>
               <span aria-hidden="true">🔔</span>
@@ -443,7 +443,7 @@ export default function App() {
             </div>
           </details>
           <span className="user-chip" title={user.email}><span className="user-avatar">{user.name.slice(0, 1).toUpperCase()}</span><span className="user-name">{user.name}</span></span>
-          <button type="button" className="button button-quiet sign-out-button" onClick={signOut}>Sign out</button>
+          <button type="button" className="button button-quiet sign-out-button" title="Sign out" aria-label="Sign out" onClick={signOut}>Sign out</button>
           <button type="button" className="button button-primary" data-testid="add-task-button" onClick={() => setShowForm(true)}><span aria-hidden="true">＋</span> Add Task</button>
         </div>
       </header>
