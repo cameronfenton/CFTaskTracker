@@ -7,6 +7,7 @@ User-facing changes are recorded here. This project follows Semantic Versioning:
 - Reworked board card dragging: the whole task card is the drag target (no grip handle), the mouse activates after a 4px threshold, and touch uses a 300ms long-press so swipes still scroll. A floating drag ghost follows the pointer with a velocity-based tilt that leans in the direction of travel; drops settle with a spring animation. All of it respects `prefers-reduced-motion`.
 - Modals (task form, task details, sprints, workspace members, workspace/project forms) now close on an outside click and on Escape.
 - Mobile layout polish: the board header wraps responsively on narrow screens, and the notifications/export dropdowns become bottom-anchored sheets under 640px so they never anchor past the viewport edge.
+- Compacted the board header so it stays on a single row at laptop widths: the theme toggle is now an icon-only button (sun/moon glyph with a tooltip), Sign out collapses to an icon below 1366px, and the user's name is hidden below 1400px (the avatar with an email tooltip remains). All buttons center their label vertically — the Export menu's summary previously rendered its text at the top of the button — and every dropdown in the app now uses a theme-aware chevron with comfortable spacing from the right edge instead of a native arrow sitting flush against the border.
 - Friendlier error messages when API requests fail (network errors, rate limiting, auth expiry) instead of raw fetch failures.
 
 ## [0.3.0] - 2026-12-09
