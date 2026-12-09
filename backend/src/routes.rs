@@ -48,7 +48,9 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
 
     let public_routes = Router::new()
         .route("/api/auth/register", post(register))
-        .route("/api/auth/login", post(login));
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/forgot-password", post(forgot_password))
+        .route("/api/auth/reset-password", post(reset_password));
 
     let authenticated_routes = Router::new()
         .route("/api/auth/me", get(me))
@@ -587,6 +589,133 @@ async fn logout(
         auth::expired_session_cookie(state.settings.production),
     );
     Ok(response)
+}
+
+#[derive(Deserialize)]
+struct ForgotPasswordRequest {
+    email: String,
+}
+
+/// Shared answer for password-reset requests so the endpoint never reveals
+/// whether an account exists for the given address.
+const RESET_REQUEST_MESSAGE: &str =
+    "If an account exists for that email, a password reset link is on its way.";
+
+async fn forgot_password(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<ForgotPasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth_rate_limit(&state, &headers, peer).await?;
+    if let Some(email) = normalize_email(&input.email) {
+        let user = sqlx::query_as::<_, UserRecord>(
+            "SELECT id, email, display_name, password_hash, password_salt, password_scheme
+             FROM users WHERE email = $1",
+        )
+        .bind(&email)
+        .fetch_optional(&state.pool)
+        .await?;
+        if let Some(user) = user {
+            // Only one reset link is valid per account at a time.
+            sqlx::query("DELETE FROM password_resets WHERE user_id = $1 AND used_at IS NULL")
+                .bind(user.id)
+                .execute(&state.pool)
+                .await?;
+            let mut random_bytes = [0_u8; 32];
+            rand::rngs::OsRng.fill_bytes(&mut random_bytes);
+            let token = URL_SAFE_NO_PAD.encode(random_bytes);
+            sqlx::query(
+                "INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
+            )
+            .bind(user.id)
+            .bind(auth::hash_token(&token))
+            .bind(auth::now_ms() + auth::PASSWORD_RESET_TTL_MS)
+            .execute(&state.pool)
+            .await?;
+            if let Some(smtp) = state.settings.smtp.as_ref() {
+                let app_origin = state.settings.app_origin.trim_end_matches('/');
+                let reset_url = format!("{app_origin}/?reset={token}");
+                if let Err(error) = crate::email::send_password_reset_email(
+                    smtp,
+                    &user.email,
+                    &user.display_name,
+                    &reset_url,
+                )
+                .await
+                {
+                    tracing::warn!(error = %error, "password reset email could not be sent");
+                }
+            } else {
+                tracing::info!("SMTP is not configured; the password reset link was not emailed");
+            }
+        }
+    }
+    Ok(Json(json!({ "message": RESET_REQUEST_MESSAGE })))
+}
+
+#[derive(Deserialize)]
+struct ResetPasswordRequest {
+    token: String,
+    password: String,
+}
+
+#[derive(FromRow)]
+struct PasswordResetRecord {
+    id: i64,
+    user_id: i64,
+}
+
+async fn reset_password(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<ResetPasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth_rate_limit(&state, &headers, peer).await?;
+    if !(12..=128).contains(&input.password.len()) {
+        return Err(ApiError::bad_request("Password must be 12–128 characters."));
+    }
+    let token = input.token.trim();
+    let invalid = || ApiError::bad_request("This reset link is invalid or has expired.");
+    if token.is_empty() {
+        return Err(invalid());
+    }
+    let reset = sqlx::query_as::<_, PasswordResetRecord>(
+        "SELECT id, user_id FROM password_resets
+         WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2",
+    )
+    .bind(auth::hash_token(token))
+    .bind(auth::now_ms())
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(invalid)?;
+
+    let password_hash = auth::hash_password_blocking(input.password).await?;
+    let mut transaction = state.pool.begin().await?;
+    // Claim the token conditionally so concurrent requests cannot reuse it.
+    let claimed = sqlx::query("UPDATE password_resets SET used_at = $1 WHERE id = $2 AND used_at IS NULL")
+        .bind(auth::now_ms())
+        .bind(reset.id)
+        .execute(&mut *transaction)
+        .await?;
+    if claimed.rows_affected() == 0 {
+        return Err(invalid());
+    }
+    sqlx::query("UPDATE users SET password_hash = $1, password_salt = '', password_scheme = 'argon2id' WHERE id = $2")
+        .bind(password_hash)
+        .bind(reset.user_id)
+        .execute(&mut *transaction)
+        .await?;
+    // A completed reset signs the account out everywhere.
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(reset.user_id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(Json(
+        json!({ "message": "Password updated. Sign in with your new password." }),
+    ))
 }
 
 async fn list_workspaces(

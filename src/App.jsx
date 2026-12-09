@@ -69,6 +69,7 @@ export default function App() {
   const loadSequence = useRef(0);
   const inviteHandled = useRef(false);
   const inviteToken = useMemo(() => new URLSearchParams(window.location.search).get('invite') || '', []);
+  const resetToken = useMemo(() => new URLSearchParams(window.location.search).get('reset') || '', []);
 
   const notify = useCallback((message, type = 'success') => {
     setToast({ message, type });
@@ -306,7 +307,7 @@ export default function App() {
   const activeWorkspace = workspaces.find((workspace) => workspace.id === workspaceId);
 
   if (authStatus === 'checking') return <main className="auth-page"><div className="auth-loading">Opening your workspace…</div></main>;
-  if (authStatus !== 'signedIn') return <AuthScreen onAuthenticate={acceptSession} apiRequest={apiFetch} inviteToken={inviteToken} theme={theme} />;
+  if (authStatus !== 'signedIn') return <AuthScreen onAuthenticate={acceptSession} apiRequest={apiFetch} inviteToken={inviteToken} resetToken={resetToken} theme={theme} />;
 
   return (
     <main className={`app-shell ${theme === 'dark' ? 'theme-dark' : ''}`} data-theme={theme}>

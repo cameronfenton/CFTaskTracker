@@ -102,6 +102,10 @@
 .auth-switch button { padding: 0; border: 0; color: var(--accent); background: transparent; font-weight: 700; }
 .auth-error { color: #bb514b; font-size: 12px; line-height: 1.5; }
 .auth-page.theme-dark .auth-error { color: #ff9d93; }
+.auth-notice { color: #1f7a5c; font-size: 12px; line-height: 1.5; }
+.auth-page.theme-dark .auth-notice { color: #7fe0bd; }
+.auth-forgot-row { display: flex; justify-content: flex-end; margin-top: -8px; }
+.auth-forgot-link { padding: 0; border: 0; color: var(--accent); background: transparent; font-size: 12px; font-weight: 700; }
 .auth-loading { color: var(--muted); font-size: 14px; }
 .user-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 150px; color: var(--muted); font-size: 12px; }
 .user-avatar, .member-avatar { display: grid; width: 30px; height: 30px; flex: 0 0 30px; place-items: center; border-radius: 50%; color: #125e60; background: #d6efea; font-size: 12px; font-weight: 800; }

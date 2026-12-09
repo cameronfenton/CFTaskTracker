@@ -42,6 +42,42 @@ pub async fn send_invitation_email(
         .singlepart(SinglePart::plain(body))
         .map_err(|error| format!("build invitation email: {error}"))?;
 
+    send_message(smtp, email).await
+}
+
+/// Sends a password-reset email through the configured SMTP relay.
+pub async fn send_password_reset_email(
+    smtp: &SmtpSettings,
+    to_email: &str,
+    display_name: &str,
+    reset_url: &str,
+) -> Result<(), String> {
+    let from: Mailbox = smtp
+        .from
+        .parse()
+        .map_err(|error| format!("invalid SMTP_FROM address: {error}"))?;
+    let to: Mailbox = to_email
+        .parse()
+        .map_err(|error| format!("invalid recipient address {to_email}: {error}"))?;
+    let body = format!(
+        "Hi {display_name},\n\n\
+         Someone (hopefully you) asked to reset the CFTaskTracker password for {to_email}.\n\n\
+         Choose a new password:\n{reset_url}\n\n\
+         The link expires 1 hour after it was sent and can be used once. \
+         If you did not request a reset, you can ignore this email — your \
+         password stays unchanged.\n"
+    );
+    let email = Message::builder()
+        .from(from)
+        .to(to)
+        .subject("Reset your CFTaskTracker password")
+        .singlepart(SinglePart::plain(body))
+        .map_err(|error| format!("build password-reset email: {error}"))?;
+
+    send_message(smtp, email).await
+}
+
+async fn send_message(smtp: &SmtpSettings, email: Message) -> Result<(), String> {
     let builder = if smtp.starttls {
         AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host)
             .map_err(|error| format!("connect to SMTP host {}: {error}", smtp.host))?

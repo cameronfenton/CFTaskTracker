@@ -20,6 +20,7 @@ use crate::{error::ApiError, state::AppState};
 pub const SESSION_COOKIE: &str = "cf_session";
 pub const SESSION_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const INVITE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub const PASSWORD_RESET_TTL_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Clone, Debug)]
 pub struct AuthUser {

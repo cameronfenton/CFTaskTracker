@@ -4,6 +4,8 @@ User-facing changes are recorded here. This project follows Semantic Versioning:
 
 ## Unreleased
 
+- Added self-service password reset: a "Forgot password?" link on the sign-in screen emails a single-use reset link (1-hour expiry, delivered through the same optional SMTP settings as invitations) when `SMTP_HOST` is configured; the request endpoint never reveals whether an account exists. Opening the link shows a choose-a-new-password form; completing a reset upgrades the account to argon2id and signs out all existing sessions. API: `POST /api/auth/forgot-password` and `POST /api/auth/reset-password`.
+
 ## [0.2.0] - 2026-12-09
 
 - Added end-to-end coverage for the sprint burndown chart: a Playwright spec seeds a dated sprint and tasks, completes some of them, and verifies the rendered chart (series geometry, accessible summary, table view, hover tooltip) plus the board sprint filter.
