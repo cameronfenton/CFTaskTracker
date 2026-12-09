@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import ModalBackdrop from './ModalBackdrop';
 
 const getDescendantIds = (teamId, teams) => {
   const descendants = new Set();
@@ -176,7 +177,7 @@ export default function WorkspaceMembersModal({ workspace, apiRequest, onClose }
   const revokeInvitation = (invitation) => runAction(() => apiRequest(`/api/workspaces/${workspace.id}/invitations/${invitation.id}`, { method: 'DELETE' }));
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop onClose={onClose}>
       <section className="workspace-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-modal-title">
         <header className="workspace-modal-header"><div><p className="eyebrow">TEAM & ORGANIZATION</p><h2 id="workspace-modal-title">{workspace.name}</h2></div><button type="button" className="icon-button" aria-label="Close team settings" onClick={onClose}>×</button></header>
         <nav className="workspace-modal-tabs" aria-label="Workspace management">
@@ -227,6 +228,6 @@ export default function WorkspaceMembersModal({ workspace, apiRequest, onClose }
         <p className="workspace-modal-footnote">Invitation links expire after 7 days. Email delivery can be connected when you choose a mail provider.</p>
         <footer className="workspace-modal-footer"><button type="button" className="button button-quiet" onClick={onClose}>Done</button></footer>
       </section>
-    </div>
+    </ModalBackdrop>
   );
 }

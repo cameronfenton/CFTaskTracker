@@ -85,13 +85,11 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
       timer: 0,
       blockScroll: null,
       ghost: null,
+      lastX: event.clientX,
+      tilt: 0,
     };
     pointerDrag.current = drag;
-    const onHandle = event.target.closest?.('.drag-handle');
-    if (onHandle) {
-      // The grip has touch-action:none, so it can drag immediately on touch too.
-      activateDrag(drag);
-    } else if (drag.pointerType === 'touch') {
+    if (drag.pointerType === 'touch') {
       // Long-press to drag; a quick swipe scrolls the column instead.
       drag.timer = setTimeout(() => activateDrag(drag), TOUCH_LONG_PRESS_MS);
     }
@@ -113,7 +111,13 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
       activateDrag(drag);
     }
     if (drag.ghost) {
-      drag.ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(1.5deg) scale(1.02)`;
+      // Tilt in the direction of travel: horizontal pointer velocity, eased
+      // toward its target each move so the card leans into the motion.
+      const velocity = event.clientX - drag.lastX;
+      drag.lastX = event.clientX;
+      const targetTilt = Math.max(-8, Math.min(8, velocity * 1.2));
+      drag.tilt += (targetTilt - drag.tilt) * 0.3;
+      drag.ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${drag.tilt.toFixed(2)}deg) scale(1.02)`;
     }
     const column = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-testid-column]');
     const status = column?.getAttribute('data-testid-column') || '';

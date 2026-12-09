@@ -281,9 +281,6 @@ h1 { margin-bottom: 8px; font: 800 clamp(27px, 3vw, 35px)/1.2 'Manrope', sans-se
 .task-card:hover { transform: translateY(-2px); border-color: #b9ded7; box-shadow: 0 9px 18px rgba(33, 70, 67, .1); }
 .task-card-topline { display: flex; align-items: center; justify-content: space-between; min-height: 24px; }
 .task-card-actions { display: flex; align-items: center; gap: 3px; }
-.drag-handle { display: grid; width: 28px; height: 28px; place-items: center; padding: 0; border: 0; border-radius: 7px; color: #9aa3b3; background: transparent; font-size: 19px; cursor: grab; touch-action: none; }
-.drag-handle:hover { color: var(--accent); background: var(--accent-soft); }
-.theme-dark .drag-handle { color: #aab4c8; }
 .priority-badge { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 6px; color: #59657b; background: #eef1f6; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
 .priority-lowest, .priority-low { color: #3479bb; background: #e9f4ff; }
 .priority-medium { color: #9a6a18; background: #fff4da; }

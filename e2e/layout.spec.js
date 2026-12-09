@@ -116,24 +116,7 @@ test('switches themes and remembers dark mode', async ({ page }) => {
   await expect(page.locator('.app-shell')).toHaveAttribute('data-theme', 'dark');
 });
 
-test('moves a task between columns by dragging it', async ({ page }) => {
-  await page.goto('/');
-  const sourceColumn = page.locator('[data-testid="kanban-column"]').nth(0);
-  const card = sourceColumn.locator('[data-testid="task-card"]').first();
-  await expect(card).toBeVisible();
-  const taskId = await card.getAttribute('data-task-id');
-  const handle = card.locator('.drag-handle');
-  const source = await handle.boundingBox();
-  const destination = await page.locator('[data-testid="kanban-column"]').nth(2).boundingBox();
-  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(destination.x + destination.width / 2, destination.y + 100, { steps: 12 });
-  await page.mouse.up();
-  const movedCard = page.locator(`[data-testid="kanban-column"] [data-task-id="${taskId}"]`);
-  await expect(movedCard.locator('.task-status-dropdown')).toHaveValue('In Progress');
-});
-
-test('moves a task by dragging anywhere on the card body, not just the grip', async ({ page }) => {
+test('moves a task by dragging it from the card body', async ({ page }) => {
   await page.goto('/');
   const card = page.locator('[data-testid="kanban-column"]').nth(0).locator('[data-testid="task-card"]').first();
   await expect(card).toBeVisible();
@@ -147,6 +130,15 @@ test('moves a task by dragging anywhere on the card body, not just the grip', as
   await page.mouse.up();
   const movedCard = page.locator(`[data-testid="kanban-column"] [data-task-id="${taskId}"]`);
   await expect(movedCard.locator('.task-status-dropdown')).toHaveValue('In Progress');
+});
+
+test('closes a modal when clicking outside of it', async ({ page }) => {
+  await page.goto('/');
+  await page.getByTestId('add-task-button').click();
+  await expect(page.getByTestId('task-form-modal')).toBeVisible();
+  // Click the backdrop near the top-left corner, away from the centered modal.
+  await page.mouse.click(10, 10);
+  await expect(page.getByTestId('task-form-modal')).toBeHidden();
 });
 
 test('moves a task with a touch long-press drag (mobile)', async ({ page }) => {

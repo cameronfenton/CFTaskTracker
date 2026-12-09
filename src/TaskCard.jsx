@@ -40,7 +40,6 @@ export default function TaskCard({ task, justMoved = false, onTaskUpdate, onTask
         </div>
         <div className="task-card-actions">
           <button className="icon-button task-comment-button" type="button" aria-label={`Open details and comments for ${task.title || 'task'}`} data-testid="task-card-comments" onClick={() => onTaskOpen?.(task)}><span aria-hidden="true">💬</span>{commentCount > 0 && <span className="comment-count">{commentCount}</span>}</button>
-          <span className="drag-handle" aria-hidden="true" title="Drag to move (or use the status dropdown)">⠿</span>
           <button className="icon-button task-delete-button" type="button" aria-label={`Delete ${task.title || 'task'}`} onClick={() => onTaskDelete?.(task)}>×</button>
         </div>
       </div>
