@@ -2,6 +2,13 @@
 
 User-facing changes are recorded here. This project follows Semantic Versioning: patch releases fix bugs, minor releases add backward-compatible features, and major releases mark incompatible changes.
 
+## [Unreleased]
+
+- Reworked board card dragging: the whole task card is the drag target (no grip handle), the mouse activates after a 4px threshold, and touch uses a 300ms long-press so swipes still scroll. A floating drag ghost follows the pointer with a velocity-based tilt that leans in the direction of travel; drops settle with a spring animation. All of it respects `prefers-reduced-motion`.
+- Modals (task form, task details, sprints, workspace members, workspace/project forms) now close on an outside click and on Escape.
+- Mobile layout polish: the board header wraps responsively on narrow screens, and the notifications/export dropdowns become bottom-anchored sheets under 640px so they never anchor past the viewport edge.
+- Friendlier error messages when API requests fail (network errors, rate limiting, auth expiry) instead of raw fetch failures.
+
 ## [0.3.0] - 2026-12-09
 
 - Fixed task deletion leaving uploaded attachment files behind on disk: deleting a task (or any task that has subtasks with attachments) now removes the stored files along with their database rows.
