@@ -51,12 +51,16 @@ The importer reads SQLite without modifying it and preserves users, credentials,
 - Replaced the Express API with a Rust Axum service using SQLx and PostgreSQL.
 - Added SQLx schema migrations and a one-time importer for the previous SQLite data.
 - Added GitHub Actions checks, issue templates, in-app feature and bug request links, and deployment guidance.
+- Added task essentials: issue types (Task/Bug/Story/Epic) with color-coded badges, labels (up to 10 per task), and real assignees with avatars.
+- Added projects with create/rename/delete from the board header and board filtering by project.
+- Added task comments, per-field activity history, subtasks with epic rollup progress, and sprints with a burndown chart (remaining vs. ideal, hover tooltip, accessible table view) plus a board sprint filter.
+- Added personal access tokens for API authentication and optional SMTP delivery for workspace invitations.
 
 ### Current checkpoint and remaining work
 
-The local PostgreSQL database has been populated from the existing SQLite database, and the SQLite source file remains in place. At the latest local checkpoint, the frontend responded successfully and `/api/health` returned HTTP 200. The full backend test suite was not run as part of the PostgreSQL switch.
+Version 0.2.0 is tagged locally as the first public release (v0.1.0 was never tagged). The full verification suite passed on 2026-12-09: frontend lint and build, `cargo fmt` and `clippy -D warnings`, backend tests (3/3 against PostgreSQL), and the Playwright suite (7/7, including sprint-burndown end-to-end coverage).
 
-Before a public production deployment, set `VITE_GITHUB_REPOSITORY_URL` to the real repository URL, configure PostgreSQL backups and restore procedures, and add email delivery for invitations. Use a shared rate limiter before relying on request limits across multiple API instances. See [OPERATIONS.md](OPERATIONS.md) for deployment notes.
+Before a public production deployment, set `VITE_GITHUB_REPOSITORY_URL` to the real repository URL, configure PostgreSQL backups and restore procedures, and decide on email delivery for account recovery (no password-reset flow exists yet; invitations already support optional SMTP). Use a shared rate limiter before relying on request limits across multiple API instances. See [OPERATIONS.md](OPERATIONS.md) for deployment notes.
 
 ## Useful commands
 
