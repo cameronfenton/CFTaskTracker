@@ -28,7 +28,7 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
     const ghost = drag.el.cloneNode(true);
     ghost.removeAttribute('data-testid');
     ghost.removeAttribute('data-task-id');
-    ghost.querySelectorAll('[data-testid]').forEach((node) => node.removeAttribute('data-testid'));
+    ghost.querySelectorAll('[data-testid]').forEach((node) => { node.removeAttribute('data-testid'); });
     ghost.classList.add('drag-ghost');
     ghost.classList.remove('is-dragging');
     ghost.setAttribute('aria-hidden', 'true');

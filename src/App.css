@@ -210,13 +210,13 @@
 .theme-dark .org-team-card { box-shadow: 0 6px 18px rgba(0, 0, 0, .15); }
 .theme-dark .member-remove-danger { color: #ff9b9b; }
 .theme-dark .member-remove-danger:hover { color: #ffc1bf; background: rgba(232, 100, 118, .12); }
-.app-header { height: 76px; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 0 clamp(20px, 4vw, 64px); background: var(--surface); border-bottom: 1px solid var(--line); }
+.app-header { height: auto; min-height: 76px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 24px; padding: 12px clamp(20px, 4vw, 64px); background: var(--surface); border-bottom: 1px solid var(--line); }
 .brand { display: inline-flex; align-items: center; gap: 11px; color: inherit; text-decoration: none; }
 .brand-mark { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 12px; color: #fff; background: linear-gradient(145deg, #13a9a1, #f18b77); font: 800 12px 'Manrope', sans-serif; letter-spacing: -.04em; box-shadow: 0 5px 12px rgba(22, 131, 128, .2); }
 .brand strong, .brand small { display: block; }
 .brand strong { font: 800 17px 'Manrope', sans-serif; letter-spacing: -.04em; }
 .brand small { margin-top: 2px; color: var(--muted); font-size: 11px; }
-.header-actions { display: flex; align-items: center; gap: 10px; }
+.header-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
 .project-select-wrap select, .sort-select { height: 40px; padding: 0 34px 0 13px; border: 1px solid var(--line); border-radius: 10px; color: #515b70; background: #fff; }
 .button { min-height: 40px; padding: 0 15px; border: 1px solid transparent; border-radius: 10px; font-weight: 600; transition: .18s ease; }
 .button-quiet { color: #626d83; background: transparent; border-color: transparent; }
@@ -512,6 +512,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .sprint-create-form, .sprint-date-row { grid-template-columns: minmax(0, 1fr); }
   .sprint-item { flex-wrap: wrap; }
   .sprint-item-main { flex-basis: 100%; }
+  /* Dropdown panels become mobile bottom sheets so they can never anchor
+     past the viewport edge when their summary button sits near the left. */
+  .notification-menu, .export-menu { position: static; }
+  .notification-panel, .export-menu-panel { position: fixed; top: auto; bottom: 14px; left: 14px; right: 14px; width: auto; min-width: 0; max-height: 55vh; overflow-y: auto; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; } }
 @media (max-width: 360px) {

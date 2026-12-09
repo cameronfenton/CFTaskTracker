@@ -141,6 +141,29 @@ test('closes a modal when clicking outside of it', async ({ page }) => {
   await expect(page.getByTestId('task-form-modal')).toBeHidden();
 });
 
+test('closes a modal when pressing Escape', async ({ page }) => {
+  await page.goto('/');
+  await page.getByTestId('add-task-button').click();
+  await expect(page.getByTestId('task-form-modal')).toBeVisible();
+  // Focus stays on the opener button in the header (modals do not autofocus),
+  // so this verifies the document-level Escape listener, not a bubbling handler.
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('task-form-modal')).toBeHidden();
+});
+
+test('shows dropdown panels as mobile bottom sheets', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.getByTestId('notification-bell').click();
+  const panel = page.locator('.notification-panel');
+  await expect(panel).toBeVisible();
+  const box = await panel.boundingBox();
+  const viewport = page.viewportSize();
+  // Bottom sheet: pinned near the bottom edge, spanning nearly the full width.
+  expect(box.y + box.height).toBeGreaterThan(viewport.height - 40);
+  expect(box.width).toBeGreaterThan(viewport.width - 40);
+});
+
 test('moves a task with a touch long-press drag (mobile)', async ({ page }) => {
   await page.goto('/');
   const card = page.locator('[data-testid="kanban-column"]').nth(0).locator('[data-testid="task-card"]').first();
