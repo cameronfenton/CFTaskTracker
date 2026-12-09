@@ -1,6 +1,62 @@
 # CFTaskTracker
 
-CFTaskTracker is an open-source project and task tracker with a responsive Kanban board, workspaces, team invitations, and nested organization management.
+An open-source project and task tracker: a responsive Kanban board with sprints and burndown charts, workspaces with teams and invitations, comments, attachments, and a Rust + PostgreSQL API. GPL-3.0-licensed, non-monetized, no telemetry.
+
+![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
+![CI](https://github.com/OWNER/CFTaskTracker/actions/workflows/ci.yml/badge.svg)
+![Rust](https://img.shields.io/badge/rust-stable-orange.svg)
+![React](https://img.shields.io/badge/react-19-61dafb.svg)
+![PostgreSQL](https://img.shields.io/badge/postgresql-18-336791.svg)
+
+> Badge URLs use the `OWNER` placeholder until the repository is published — replace it (or drop the CI badge) when creating the public repo.
+
+## Screenshots
+
+> 📸 Screenshots are pending capture before publication. Planned: `docs/screenshots/board-light.png`, `board-dark.png`, `task-details.png`, `sprint-burndown.png` — capture them from a running instance with demo data, then uncomment.
+
+<!--
+![Board (light)](docs/screenshots/board-light.png)
+![Board (dark)](docs/screenshots/board-dark.png)
+![Task details](docs/screenshots/task-details.png)
+![Sprint burndown](docs/screenshots/sprint-burndown.png)
+-->
+
+## Features
+
+**Board & tasks**
+- Kanban board with drag-and-drop across six statuses, search, and filters by project, sprint, issue type, assignee, and label
+- Issue types (Task / Bug / Story / Epic) with color-coded badges, labels (up to 10 per task), and due dates
+- Subtasks one level deep with epic rollup progress bars on parent cards
+- Projects with create / rename / delete and board filtering
+- Per-task comments with full field-by-field activity history
+- File attachments per task (on-disk storage, configurable size limit, uploader-or-admin delete rule)
+
+**Sprints**
+- Sprints with planning / active / completed statuses and date windows
+- Burndown chart per sprint (remaining vs. ideal line) with hover tooltip, direct labels, and an accessible table view
+- Board sprint filter and sprint assignment from the task form
+
+**Collaboration & accounts**
+- Workspaces, team invitations with roles, and nested organization teams
+- Self-service password reset (single-use emailed links, all sessions invalidated on completion)
+- In-app notifications for assignments, comments on your tasks, and @mentions
+- Light and dark themes, responsive layout down to mobile
+
+**API & platform**
+- Rust (Axum + SQLx) API on PostgreSQL 18 with forward-only SQLx migrations
+- Personal access tokens (`cft_…`) with SHA-256 hash-only storage, usable on every authenticated endpoint
+- Optional SMTP delivery for invitations and password resets (off until `SMTP_HOST` is set)
+- CSV / JSON export of every task in a workspace (UTF-8 BOM CSV for Excel)
+- Read-only SQLite importer to carry forward legacy data
+- GitHub Actions CI: frontend build + audit, Rust fmt / clippy / tests against PostgreSQL
+
+## Tech stack
+
+| Layer    | Technology                                        |
+| -------- | ------------------------------------------------- |
+| Frontend | React 19, Vite, Biome, plain CSS, Playwright e2e  |
+| API      | Rust, Axum, SQLx, lettre (SMTP), argon2id/scrypt  |
+| Database | PostgreSQL 18 (Docker Compose for local dev)      |
 
 ## Start locally
 
@@ -41,45 +97,51 @@ cargo run --manifest-path backend/Cargo.toml -- --import-sqlite database_dev.sql
 
 The importer reads SQLite without modifying it and preserves users, credentials, workspaces, teams, memberships, sessions, invitations, projects, and tasks. It refuses to import into a PostgreSQL database that already has users or workspaces. Keep a separate backup of the SQLite file until you have checked the imported data.
 
-## Project status
+## Configuration
 
-### Completed
+Copy `.env.example` to `.env` and adjust. The variables that matter most:
 
-- Replaced Create React App with React 19 and Vite, and added Biome for linting.
-- Modernized the task tracker UI with light and dark themes, responsive layouts, and task drag-and-drop between statuses.
-- Added account and workspace flows, team invitations and roles, and nested organization teams.
-- Replaced the Express API with a Rust Axum service using SQLx and PostgreSQL.
-- Added SQLx schema migrations and a one-time importer for the previous SQLite data.
-- Added GitHub Actions checks, issue templates, in-app feature and bug request links, and deployment guidance.
-- Added task essentials: issue types (Task/Bug/Story/Epic) with color-coded badges, labels (up to 10 per task), and real assignees with avatars.
-- Added projects with create/rename/delete from the board header and board filtering by project.
-- Added task comments, per-field activity history, subtasks with epic rollup progress, and sprints with a burndown chart (remaining vs. ideal, hover tooltip, accessible table view) plus a board sprint filter.
-- Added personal access tokens for API authentication and optional SMTP delivery for workspace invitations.
-- Added self-service password reset (single-use emailed reset links through the same optional SMTP settings, session invalidation on completion), CSV/JSON task export, task attachments with on-disk storage and size limits, and in-app notifications for assignments, comments, and @mentions.
+| Variable                     | Purpose                                                              |
+| ---------------------------- | -------------------------------------------------------------------- |
+| `DATABASE_URL`               | PostgreSQL connection string                                         |
+| `APP_ORIGIN`                 | Exact browser origin — drives CORS, invitation and reset links       |
+| `TRUST_PROXY`                | Trust `X-Forwarded-For` for rate-limit keys behind a reverse proxy   |
+| `SMTP_HOST` (+ friends)      | Activates invitation and password-reset email; off when unset        |
+| `ATTACHMENTS_DIR`            | Where attachment bytes are stored (default `attachments/`)           |
+| `ATTACHMENT_MAX_BYTES`       | Largest accepted upload (default 10 MiB)                             |
+| `VITE_API_BASE`              | API URL for the built frontend (empty for local dev)                 |
+| `VITE_GITHUB_REPOSITORY_URL` | Public repo URL behind the in-app feature-request / bug-report links |
 
-### Current checkpoint and remaining work
-
-Version 0.2.0 is tagged locally as the first public release (v0.1.0 was never tagged). Four features have landed since the tag and are recorded under `Unreleased` in the changelog: password reset, task export, attachments, and notifications. The full verification suite passed on 2026-12-09 against this state: frontend lint and build, `cargo fmt` and `clippy -D warnings`, backend tests (7/7 against PostgreSQL), a dedicated API smoke pass for the four features, and the Playwright suite (7/7, including sprint-burndown end-to-end coverage).
-
-Before a public production deployment, set `VITE_GITHUB_REPOSITORY_URL` to the real repository URL, configure PostgreSQL backups and restore procedures, and set `SMTP_HOST` so password-reset and invitation emails are actually delivered (both flows work without SMTP but only report `emailSent: false` / log the link). Use a shared rate limiter before relying on request limits across multiple API instances. See [OPERATIONS.md](OPERATIONS.md) for deployment notes.
-
-## Useful commands
+## Tests & verification
 
 ```powershell
 npm run lint
 npm run verify
 cargo fmt --manifest-path backend/Cargo.toml --all -- --check
 cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path backend/Cargo.toml
+cargo test --manifest-path backend/Cargo.toml   # needs PostgreSQL running
+npm run playwright
 ```
+
+Backend tests run against a `cftasktracker_test` database (see the CI workflow for the exact `DATABASE_URL` pattern). The auth rate limiter is in-memory: restart the API between repeated e2e runs or logins will start returning `429`.
+
+## Project status
+
+Version **0.3.0** is tagged locally. The full verification suite passed on 2026-12-09: frontend lint and build, `cargo fmt` and `clippy -D warnings`, backend tests (7/7 against PostgreSQL), a dedicated API smoke pass covering password reset, export, attachments, and notifications, and the Playwright suite (7/7, including sprint-burndown end-to-end coverage). See [CHANGELOG.md](CHANGELOG.md) for release history.
+
+The repository is not published yet: creating the public GitHub repo, pushing, and cutting the GitHub Release await GitHub authentication. Before a public production deployment, also set `VITE_GITHUB_REPOSITORY_URL` to the real repo URL, configure PostgreSQL and `ATTACHMENTS_DIR` backups, and set `SMTP_HOST` so recovery and invitation emails are delivered. Planned next: shared (Redis) rate limiting, screenshot capture, and e2e coverage for the newest features.
 
 ## Feedback
 
-Use the in-app **Request a feature** and **Report a bug** links. Set `VITE_GITHUB_REPOSITORY_URL` to the public repository URL when building for publication; its current fallback uses the placeholder `OWNER`. GitHub issue forms are in `.github/ISSUE_TEMPLATE/`.
+Use the in-app **Request a feature** and **Report a bug** links. Set `VITE_GITHUB_REPOSITORY_URL` to the public repository URL when building for publication; its current fallback uses the placeholder `OWNER`. GitHub issue templates are in `.github/ISSUE_TEMPLATE/`.
 
-## Deployment
+## Documentation
 
-The frontend and Rust API are separate deployable services. Set the frontend build-time variable `VITE_API_BASE` to the API URL. See [OPERATIONS.md](OPERATIONS.md) for the deployment outline.
+- [OPERATIONS.md](OPERATIONS.md) — deployment outline (Render), SMTP setup, PAT usage, attachment storage, scaling notes
+- [CONTRIBUTING.md](CONTRIBUTING.md) — how to propose changes
+- [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting
+- [VERSIONING.md](VERSIONING.md) — release procedure
+- [CHANGELOG.md](CHANGELOG.md) — user-visible changes per release
 
 ## License
 

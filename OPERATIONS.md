@@ -31,9 +31,12 @@ Use the provider's internal database URL when the API and PostgreSQL are in the 
 
 For local development, copy `.env.example` to `.env`, then run `docker compose up -d postgres`. The PostgreSQL data is stored in a named Docker volume. To migrate the existing local SQLite database, follow the one-time import instructions in the README before starting the API.
 
-## Invitation email (SMTP)
+## Email delivery (SMTP)
 
-Invitation email is optional and stays off until `SMTP_HOST` is set. When enabled, `POST /api/workspaces/{id}/invitations` sends the invite link by email and reports `"emailSent": true` on success; delivery failures are logged as warnings and never fail the request (the invite URL is always returned so an admin can share it manually).
+Email is optional and stays off until `SMTP_HOST` is set. Two flows use it:
+
+- **Workspace invitations** — `POST /api/workspaces/{id}/invitations` sends the invite link by email and reports `"emailSent": true` on success; delivery failures are logged as warnings and never fail the request (the invite URL is always returned so an admin can share it manually).
+- **Password resets** — `POST /api/auth/forgot-password` emails a single-use reset link (1-hour expiry). The endpoint returns an identical response whether or not the account exists, and without SMTP the link is only logged server-side, so set `SMTP_HOST` in any deployment where users should actually recover accounts.
 
 Set these in the API environment (see `.env.example`):
 
@@ -64,10 +67,17 @@ curl -s -X DELETE http://localhost:5002/api/tokens/<id> -H "Cookie: cf_session=<
 
 A token takes precedence over a session cookie when both are present; an invalid or revoked token is rejected with `401` and never falls back to the cookie. `lastUsedAt` on the token listing updates on each authenticated request.
 
+## Task attachments
+
+Attachment bytes live on the API host's disk under `ATTACHMENTS_DIR` (default `attachments/`, relative to the API's working directory); PostgreSQL stores only metadata. The largest accepted upload is `ATTACHMENT_MAX_BYTES` (default 10 MiB, 100 MiB schema ceiling). Two deployment consequences:
+
+- Back up `ATTACHMENTS_DIR` alongside the database — a database-only backup loses every attachment.
+- Do not run multiple API replicas against separate local disks; attachments would be invisible across instances. Use a shared volume or keep a single instance until object storage replaces the local directory.
+
 ## Before increasing traffic
 
-- Enable scheduled, off-host PostgreSQL backups and verify a restore before storing important data.
+- Enable scheduled, off-host PostgreSQL backups (and `ATTACHMENTS_DIR` backups) and verify a restore before storing important data.
 - Apply schema changes through new, forward-only SQLx migrations and review migration behavior before production rollout.
-- Add email delivery for account recovery (invitation email is already supported — see above).
+- Replace the process-local rate limiter with a shared one (e.g. Redis) before running multiple API instances.
 - Keep API and frontend origins in deployment settings, never in committed secrets.
 - Monitor API errors, database connections and size, response latency, and backup status.
