@@ -4,6 +4,11 @@ User-facing changes are recorded here. This project follows Semantic Versioning:
 
 ## Unreleased
 
+- Added task assignees: tasks can be assigned to any workspace member, shown as an avatar on the card (fixes the assignee circle that never rendered).
+- Added issue types (Task, Bug, Story, Epic) with color-coded badges on cards, a selector in the create-task form, and an issue-type filter on the board toolbar.
+- Added labels: up to 10 per task (32 characters max, case-insensitive dedupe), comma-separated input in the create form, chip display on cards, and label/assignee/issue-type coverage in board search.
+- API: `POST /api/tasks` and `PUT /api/tasks/{id}` accept `issueType`, `assigneeId`, and `labels`; task responses now include them. Assignees are validated as workspace members.
+- Fixed task updates so explicitly sending `null` for `dueDate` or `assigneeId` clears the value instead of silently keeping the old one.
 - Replaced Create React App with Vite and moved React modules to `.jsx` entry points.
 - Replaced the old lint setup with Biome and added accessibility checks for interactive controls and task lists.
 - Added GitHub Actions checks for frontend builds, dependency advisories, Rust formatting, linting, and tests.

@@ -1,8 +1,18 @@
 const statuses = ['Backlog', 'Waiting for Development', 'In Progress', 'On Hold', 'Done Complete', 'Done Cancelled'];
 const priorityClass = (priority) => String(priority || 'medium').toLowerCase().replace(/\s+/g, '-');
+const issueTypeClass = (issueType) => String(issueType || 'task').toLowerCase().replace(/\s+/g, '-');
+const taskLabels = (task) => String(task.labels || '').split(',').map((label) => label.trim()).filter(Boolean);
+const assigneeLabel = (task) => {
+  if (task.assigneeName) return String(task.assigneeName);
+  if (task.assignee && typeof task.assignee === 'object') return String(task.assignee.name || '');
+  return task.assignee ? String(task.assignee) : '';
+};
 
 export default function TaskCard({ task, onTaskUpdate, onTaskDelete, onPointerDragStart, onPointerDragMove, onPointerDragEnd }) {
   const priority = task.priority || 'Medium';
+  const issueType = task.issueType || 'Task';
+  const labels = taskLabels(task);
+  const assignee = assigneeLabel(task);
   const dueDate = task.dueDate ? new Date(`${task.dueDate}T00:00:00`) : null;
   const dueLabel = dueDate && !Number.isNaN(dueDate.getTime())
     ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(dueDate)
@@ -15,7 +25,10 @@ export default function TaskCard({ task, onTaskUpdate, onTaskDelete, onPointerDr
       data-task-id={task.id}
     >
       <div className="task-card-topline">
-        <span className={`priority-badge priority-${priorityClass(priority)}`} data-testid="task-card-priority">Priority: <span>{priority}</span></span>
+        <div className="task-card-badges">
+          <span className={`issue-badge issue-${issueTypeClass(issueType)}`} data-testid="task-card-issue-type" title={`Issue type: ${issueType}`}>{issueType}</span>
+          <span className={`priority-badge priority-${priorityClass(priority)}`} data-testid="task-card-priority">Priority: <span>{priority}</span></span>
+        </div>
         <div className="task-card-actions">
           <button className="drag-handle" type="button" aria-label={`Drag ${task.title || 'task'} to another status`} title="Drag to move" onPointerDown={onPointerDragStart} onPointerMove={onPointerDragMove} onPointerUp={onPointerDragEnd} onPointerCancel={onPointerDragEnd}><span aria-hidden="true">⠿</span></button>
           <button className="icon-button task-delete-button" type="button" aria-label={`Delete ${task.title || 'task'}`} onClick={() => onTaskDelete?.(task)}>×</button>
@@ -23,7 +36,12 @@ export default function TaskCard({ task, onTaskUpdate, onTaskDelete, onPointerDr
       </div>
       <h3 data-testid="task-card-title">{task.title || 'Untitled task'}</h3>
       <p className="task-description" data-testid="task-card-description">{task.description || 'No description provided.'}</p>
-      <div className="task-card-footer"><span className="task-date"><span aria-hidden="true">◷</span> {dueLabel}</span>{task.assignee && <span className="task-assignee">{String(task.assignee.name || task.assignee).slice(0, 1).toUpperCase()}</span>}</div>
+      {labels.length > 0 && (
+        <div className="task-labels" data-testid="task-card-labels">
+          {labels.map((label) => <span key={label} className="task-label">{label}</span>)}
+        </div>
+      )}
+      <div className="task-card-footer"><span className="task-date"><span aria-hidden="true">◷</span> {dueLabel}</span>{assignee && <span className="task-assignee" data-testid="task-card-assignee" title={assignee}>{assignee.slice(0, 1).toUpperCase()}</span>}</div>
       <label className="task-status-label"><span className="sr-only">Move task to status</span><select className="task-status-dropdown" aria-label={`Move ${task.title || 'task'} to status`} value={task.status || 'Backlog'} onChange={(event) => onTaskUpdate?.({ ...task, status: event.target.value })}>{statuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
     </li>
   );

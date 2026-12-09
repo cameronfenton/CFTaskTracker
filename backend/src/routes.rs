@@ -1,4 +1,7 @@
-use std::{collections::HashMap, net::SocketAddr};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+};
 
 use anyhow::Context;
 use axum::{
@@ -1336,11 +1339,15 @@ struct TaskView {
     description: String,
     status: String,
     priority: String,
+    issue_type: String,
     due_date: Option<String>,
     created_at: String,
     updated_at: String,
     project_id: Option<i64>,
     workspace_id: Option<i64>,
+    assignee_id: Option<i64>,
+    assignee_name: Option<String>,
+    labels: String,
 }
 
 #[derive(Deserialize)]
@@ -1370,9 +1377,12 @@ async fn list_tasks(
         .unwrap_or(0)
         .max(0);
     let rows = sqlx::query_as::<_, TaskView>(
-        "SELECT id, title, COALESCE(description, '') AS description, status, priority, due_date,
-         created_at, updated_at, project_id, workspace_id FROM tasks
-         WHERE workspace_id = $1 AND id > $2 ORDER BY id LIMIT $3",
+        "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
+         t.created_at, t.updated_at, t.project_id, t.workspace_id, t.assignee_id,
+         u.display_name AS assignee_name,
+         COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels
+         FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id
+         WHERE t.workspace_id = $1 AND t.id > $2 ORDER BY t.id LIMIT $3",
     )
     .bind(workspace.id)
     .bind(cursor)
@@ -1418,7 +1428,32 @@ fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<Option<
 where
     D: Deserializer<'de>,
 {
-    Option::<String>::deserialize(deserializer).map(Some)
+    // Deserialized only when the field is present, so `None` here means an
+    // explicit JSON null (clear the value), not an omitted field.
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+fn deserialize_nullable_id<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // Deserialized only when the field is present: outer `None` = omitted
+    // (keep the stored value), `Some(None)` = explicit null (clear it).
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Null => Ok(Some(None)),
+        serde_json::Value::Number(number) => number
+            .as_i64()
+            .ok_or_else(|| serde::de::Error::custom("expected an integer identifier"))
+            .map(Some)
+            .map(Some),
+        serde_json::Value::String(value) => value
+            .parse::<i64>()
+            .map_err(serde::de::Error::custom)
+            .map(Some)
+            .map(Some),
+        _ => Err(serde::de::Error::custom("expected an integer identifier")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1431,6 +1466,10 @@ struct TaskCreate {
     due_date: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_id")]
     project_id: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_optional_id")]
+    assignee_id: Option<i64>,
+    issue_type: Option<String>,
+    labels: Option<Vec<String>>,
 }
 
 const TASK_STATUSES: [&str; 6] = [
@@ -1442,11 +1481,39 @@ const TASK_STATUSES: [&str; 6] = [
     "Done Cancelled",
 ];
 const TASK_PRIORITIES: [&str; 6] = ["Lowest", "Low", "Medium", "High", "Highest", "Urgent"];
+const TASK_ISSUE_TYPES: [&str; 4] = ["Task", "Bug", "Story", "Epic"];
+
+fn normalize_labels(labels: Vec<String>) -> Result<Vec<String>, ApiError> {
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::new();
+    for raw in labels {
+        let label = raw.trim().to_owned();
+        if label.is_empty() {
+            continue;
+        }
+        if label.chars().count() > 32 {
+            return Err(ApiError::bad_request(
+                "Labels must be 32 characters or fewer.",
+            ));
+        }
+        if seen.insert(label.to_lowercase()) {
+            normalized.push(label);
+            if normalized.len() > 10 {
+                return Err(ApiError::bad_request("A task can have at most 10 labels."));
+            }
+        }
+    }
+    Ok(normalized)
+}
 
 async fn get_task(pool: &PgPool, task_id: i64, workspace_id: i64) -> Result<TaskView, ApiError> {
     sqlx::query_as::<_, TaskView>(
-        "SELECT id, title, COALESCE(description, '') AS description, status, priority, due_date,
-         created_at, updated_at, project_id, workspace_id FROM tasks WHERE id = $1 AND workspace_id = $2",
+        "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
+         t.created_at, t.updated_at, t.project_id, t.workspace_id, t.assignee_id,
+         u.display_name AS assignee_name,
+         COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels
+         FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id
+         WHERE t.id = $1 AND t.workspace_id = $2",
     )
     .bind(task_id)
     .bind(workspace_id)
@@ -1480,6 +1547,25 @@ async fn create_task(
     if !TASK_PRIORITIES.contains(&priority.as_str()) {
         return Err(ApiError::bad_request("Invalid task priority."));
     }
+    let issue_type = input.issue_type.unwrap_or_else(|| "Task".to_owned());
+    if !TASK_ISSUE_TYPES.contains(&issue_type.as_str()) {
+        return Err(ApiError::bad_request("Invalid task issue type."));
+    }
+    let labels = normalize_labels(input.labels.unwrap_or_default())?;
+    if let Some(assignee_id) = input.assignee_id {
+        let is_member = sqlx::query_scalar::<_, i64>(
+            "SELECT user_id FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2",
+        )
+        .bind(workspace.id)
+        .bind(assignee_id)
+        .fetch_optional(&state.pool)
+        .await?;
+        if is_member.is_none() {
+            return Err(ApiError::bad_request(
+                "The selected assignee is not a member of this workspace.",
+            ));
+        }
+    }
     if let Some(project_id) = input.project_id {
         if sqlx::query_scalar::<_, i64>(
             "SELECT id FROM projects WHERE id = $1 AND workspace_id = $2",
@@ -1496,8 +1582,8 @@ async fn create_task(
         }
     }
     let task_id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date, assignee_id, issue_type)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     )
     .bind(input.project_id)
     .bind(workspace.id)
@@ -1506,8 +1592,17 @@ async fn create_task(
     .bind(status)
     .bind(priority)
     .bind(input.due_date)
+    .bind(input.assignee_id)
+    .bind(issue_type)
     .fetch_one(&state.pool)
     .await?;
+    for label in &labels {
+        sqlx::query("INSERT INTO task_labels (task_id, label) VALUES ($1, $2)")
+            .bind(task_id)
+            .bind(label)
+            .execute(&state.pool)
+            .await?;
+    }
     let task = get_task(&state.pool, task_id, workspace.id).await?;
     Ok((StatusCode::CREATED, Json(task)))
 }
@@ -1521,6 +1616,10 @@ struct TaskUpdate {
     priority: Option<String>,
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     due_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_id")]
+    assignee_id: Option<Option<i64>>,
+    issue_type: Option<String>,
+    labels: Option<Vec<String>>,
 }
 
 async fn update_task(
@@ -1537,6 +1636,11 @@ async fn update_task(
     let status = input.status.unwrap_or(existing.status);
     let priority = input.priority.unwrap_or(existing.priority);
     let due_date = input.due_date.unwrap_or(existing.due_date);
+    let issue_type = input.issue_type.unwrap_or(existing.issue_type);
+    let assignee_id = match input.assignee_id {
+        Some(assignee) => assignee,
+        None => existing.assignee_id,
+    };
     if title.is_empty() {
         return Err(ApiError::bad_request("Task title is required."));
     }
@@ -1551,19 +1655,55 @@ async fn update_task(
     if !TASK_PRIORITIES.contains(&priority.as_str()) {
         return Err(ApiError::bad_request("Invalid task priority."));
     }
+    if !TASK_ISSUE_TYPES.contains(&issue_type.as_str()) {
+        return Err(ApiError::bad_request("Invalid task issue type."));
+    }
+    if let Some(assignee_id) = assignee_id {
+        let is_member = sqlx::query_scalar::<_, i64>(
+            "SELECT user_id FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2",
+        )
+        .bind(workspace.id)
+        .bind(assignee_id)
+        .fetch_optional(&state.pool)
+        .await?;
+        if is_member.is_none() {
+            return Err(ApiError::bad_request(
+                "The selected assignee is not a member of this workspace.",
+            ));
+        }
+    }
     sqlx::query(
-        "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, updated_at = to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
-         WHERE id = $6 AND workspace_id = $7",
+        "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, assignee_id = $6, issue_type = $7,
+         updated_at = to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+         WHERE id = $8 AND workspace_id = $9",
     )
     .bind(title)
     .bind(description)
     .bind(status)
     .bind(priority)
     .bind(due_date)
+    .bind(assignee_id)
+    .bind(issue_type)
     .bind(task_id)
     .bind(workspace.id)
     .execute(&state.pool)
     .await?;
+    if let Some(labels) = input.labels {
+        let normalized = normalize_labels(labels)?;
+        let mut transaction = state.pool.begin().await?;
+        sqlx::query("DELETE FROM task_labels WHERE task_id = $1")
+            .bind(task_id)
+            .execute(&mut *transaction)
+            .await?;
+        for label in &normalized {
+            sqlx::query("INSERT INTO task_labels (task_id, label) VALUES ($1, $2)")
+                .bind(task_id)
+                .bind(label)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+    }
     Ok(Json(get_task(&state.pool, task_id, workspace.id).await?))
 }
 

@@ -253,6 +253,23 @@ h1 { margin-bottom: 8px; font: 800 clamp(27px, 3vw, 35px)/1.2 'Manrope', sans-se
 .task-date { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-date span { color: #a4aabe; font-size: 14px; vertical-align: -1px; }
 .task-assignee { display: grid; width: 23px; height: 23px; flex: 0 0 23px; place-items: center; border-radius: 50%; color: #5d55cb; background: #efedff; font-size: 10px; font-weight: 700; }
+.task-card-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.issue-badge { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 6px; color: #59657b; background: #eef1f6; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.issue-task { color: #59657b; background: #eef1f6; }
+.issue-bug { color: #c64f5b; background: #ffebed; }
+.issue-story { color: #2f855a; background: #e6f6ec; }
+.issue-epic { color: #5d55cb; background: #efedff; }
+.task-labels { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.task-label { padding: 2px 8px; border-radius: 999px; color: #59657b; background: #eef1f6; font-size: 10px; font-weight: 600; }
+.issue-type-select { height: 34px; padding: 0 10px; border: 1px solid #e4e8f0; border-radius: 9px; color: #59657b; background: var(--surface); font-size: 12px; }
+.task-form-row { display: flex; gap: 8px; }
+.task-form-row select { flex: 1; }
+.theme-dark .issue-task { color: #aab4c8; background: rgba(148, 163, 184, .16); }
+.theme-dark .issue-bug { color: #ff9aa2; background: rgba(244, 63, 94, .18); }
+.theme-dark .issue-story { color: #7bdca4; background: rgba(16, 185, 129, .16); }
+.theme-dark .issue-epic { color: #aaa5ff; background: rgba(93, 85, 203, .24); }
+.theme-dark .task-label { color: #aab4c8; background: rgba(148, 163, 184, .16); }
+.theme-dark .issue-type-select { border-color: var(--card-line); color: #aab4c8; }
 .task-status-label { display: block; margin-top: 9px; }
 .task-status-dropdown { width: 100%; height: 31px; padding: 0 8px; border: 1px solid #eef0f5; border-radius: 7px; color: #727e93; background: #fafbfc; font-size: 10px; }
 button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 3px solid #8d87f4; outline-offset: 2px; }

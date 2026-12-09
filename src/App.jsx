@@ -10,6 +10,7 @@ const GITHUB_REPOSITORY_URL = (import.meta.env.VITE_GITHUB_REPOSITORY_URL || 'ht
 const featureRequestUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=feature_request.md`;
 const bugReportUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=bug_report.md`;
 const priorities = ['Lowest', 'Low', 'Medium', 'High', 'Highest', 'Urgent'];
+const issueTypes = ['Task', 'Bug', 'Story', 'Epic'];
 
 async function apiFetch(path, options = {}) {
   const { workspaceId, ...requestOptions } = options;
@@ -35,12 +36,14 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [workspaces, setWorkspaces] = useState([]);
   const [workspaceId, setWorkspaceId] = useState(null);
+  const [members, setMembers] = useState([]);
   const [selectedProject, setSelectedProject] = useState('');
   const [tasks, setTasks] = useState([]);
   const [taskTotal, setTaskTotal] = useState(0);
   const [nextCursor, setNextCursor] = useState(null);
   const [query, setQuery] = useState('');
   const [priorityFilters, setPriorityFilters] = useState([]);
+  const [issueTypeFilter, setIssueTypeFilter] = useState('');
   const [sortBy, setSortBy] = useState('none');
   const [showForm, setShowForm] = useState(false);
   const [showTeam, setShowTeam] = useState(false);
@@ -120,7 +123,11 @@ export default function App() {
     setTasks([]);
     setTaskTotal(0);
     setNextCursor(null);
+    setMembers([]);
     loadTasks(false);
+    apiFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/members`, { workspaceId }).then((data) => {
+      setMembers(Array.isArray(data?.members) ? data.members : []);
+    }).catch(() => setMembers([]));
     apiFetch('/api/projects', { workspaceId }).then((data) => {
       const items = Array.isArray(data) ? data : [];
       setSelectedProject((current) => items.some((project) => String(project.id) === String(current)) ? current : String(items[0]?.id || ''));
@@ -133,10 +140,11 @@ export default function App() {
   const visibleTasks = useMemo(() => {
     const search = query.trim().toLowerCase();
     let result = tasks.filter((task) => {
-      const matchesSearch = !search || [task.title, task.description, task.priority, task.status]
+      const matchesSearch = !search || [task.title, task.description, task.priority, task.status, task.assigneeName, task.issueType, task.labels]
         .some((value) => String(value || '').toLowerCase().includes(search));
       const matchesPriority = priorityFilters.length === 0 || priorityFilters.includes(task.priority);
-      return matchesSearch && matchesPriority;
+      const matchesIssueType = !issueTypeFilter || task.issueType === issueTypeFilter;
+      return matchesSearch && matchesPriority && matchesIssueType;
     });
     if (sortBy !== 'none') {
       result = [...result].sort((a, b) => {
@@ -148,7 +156,7 @@ export default function App() {
       });
     }
     return result;
-  }, [tasks, query, priorityFilters, sortBy]);
+  }, [tasks, query, priorityFilters, issueTypeFilter, sortBy]);
 
   const createTask = async (newTask) => {
     const payload = { ...newTask, ...(selectedProject ? { projectId: selectedProject } : {}) };
@@ -166,8 +174,10 @@ export default function App() {
     const originalTask = tasks.find((task) => task.id === updatedTask.id);
     setTasks((current) => current.map((task) => task.id === updatedTask.id ? updatedTask : task));
     try {
+      const payload = { ...updatedTask };
+      delete payload.labels;
       await apiFetch(`/api/tasks/${encodeURIComponent(updatedTask.id)}`, {
-        workspaceId, method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatedTask),
+        workspaceId, method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
       });
       notify('Task updated');
     } catch (error) {
@@ -210,7 +220,7 @@ export default function App() {
     setAuthStatus('signedOut');
   };
 
-  const clearFilters = () => { setQuery(''); setPriorityFilters([]); setSortBy('none'); };
+  const clearFilters = () => { setQuery(''); setPriorityFilters([]); setIssueTypeFilter(''); setSortBy('none'); };
   const progressCount = tasks.filter((task) => task.status === 'In Progress').length;
   const doneCount = tasks.filter((task) => task.status === 'Done Complete').length;
   const activeWorkspace = workspaces.find((workspace) => workspace.id === workspaceId);
@@ -248,7 +258,8 @@ export default function App() {
           <div className="search-field"><span aria-hidden="true">⌕</span><input data-testid="task-search" type="search" value={query} placeholder="Search loaded tasks..." aria-label="Search tasks" onChange={(event) => setQuery(event.target.value)} /></div>
           <fieldset className="priority-filters" data-testid="priority-filters"><legend className="sr-only">Filter by priority</legend>{priorities.map((priority) => <button type="button" key={priority} className={`filter-chip ${priorityFilters.includes(priority) ? 'is-active' : ''}`} aria-pressed={priorityFilters.includes(priority)} onClick={() => setPriorityFilters((current) => current.includes(priority) ? current.filter((item) => item !== priority) : [...current, priority])}>{priority}</button>)}</fieldset>
           <select className="sort-select" aria-label="Sort tasks by" value={sortBy} onChange={(event) => setSortBy(event.target.value)}><option value="none">Sort: Default</option><option value="dueDate">Due date</option><option value="priority">Priority</option><option value="created">Date created</option><option value="title">Title</option></select>
-          {(query || priorityFilters.length > 0 || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
+          <select className="issue-type-select" data-testid="issue-type-filters" aria-label="Filter by issue type" value={issueTypeFilter} onChange={(event) => setIssueTypeFilter(event.target.value)}><option value="">All types</option>{issueTypes.map((issueType) => <option key={issueType} value={issueType}>{issueType}</option>)}</select>
+          {(query || priorityFilters.length > 0 || issueTypeFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
         </section>
 
         <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskDelete={deleteTask} /></section>
@@ -256,7 +267,7 @@ export default function App() {
         <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
       </section>
 
-      {showForm && <div className="modal-backdrop"><TaskForm onCreate={createTask} onClose={() => setShowForm(false)} /></div>}
+      {showForm && <div className="modal-backdrop"><TaskForm members={members} onCreate={createTask} onClose={() => setShowForm(false)} /></div>}
       {showTeam && activeWorkspace && <WorkspaceMembersModal workspace={activeWorkspace} apiRequest={apiFetch} onClose={() => setShowTeam(false)} />}
       {showWorkspaceForm && <div className="modal-backdrop"><form className="task-form-modal workspace-create-modal" onSubmit={createWorkspace}><h2>Create a workspace</h2><label>Workspace name<input required minLength="2" maxLength="80" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Studio North" /></label>{workspaceError && <p role="alert">{workspaceError}</p>}<button type="submit">Create workspace</button><button type="button" onClick={() => setShowWorkspaceForm(false)}>Cancel</button></form></div>}
       {toast && <div className={`toast toast-${toast.type}`} data-testid="toast" role="status" aria-live="polite">{toast.message}</div>}
