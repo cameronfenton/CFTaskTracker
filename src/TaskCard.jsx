@@ -8,7 +8,7 @@ const assigneeLabel = (task) => {
   return task.assignee ? String(task.assignee) : '';
 };
 
-export default function TaskCard({ task, onTaskUpdate, onTaskDelete, onTaskOpen, onPointerDragStart, onPointerDragMove, onPointerDragEnd }) {
+export default function TaskCard({ task, justMoved = false, onTaskUpdate, onTaskDelete, onTaskOpen, onPointerDragStart, onPointerDragMove, onPointerDragEnd, onPointerDragCancel }) {
   const priority = task.priority || 'Medium';
   const issueType = task.issueType || 'Task';
   const commentCount = Number(task.commentCount || 0);
@@ -24,9 +24,13 @@ export default function TaskCard({ task, onTaskUpdate, onTaskDelete, onTaskOpen,
 
   return (
     <li
-      className="task-card"
+      className={justMoved ? 'task-card task-card-landed' : 'task-card'}
       data-testid="task-card"
       data-task-id={task.id}
+      onPointerDown={onPointerDragStart}
+      onPointerMove={onPointerDragMove}
+      onPointerUp={onPointerDragEnd}
+      onPointerCancel={onPointerDragCancel}
     >
       <div className="task-card-topline">
         <div className="task-card-badges">
@@ -36,7 +40,7 @@ export default function TaskCard({ task, onTaskUpdate, onTaskDelete, onTaskOpen,
         </div>
         <div className="task-card-actions">
           <button className="icon-button task-comment-button" type="button" aria-label={`Open details and comments for ${task.title || 'task'}`} data-testid="task-card-comments" onClick={() => onTaskOpen?.(task)}><span aria-hidden="true">💬</span>{commentCount > 0 && <span className="comment-count">{commentCount}</span>}</button>
-          <button className="drag-handle" type="button" aria-label={`Drag ${task.title || 'task'} to another status`} title="Drag to move" onPointerDown={onPointerDragStart} onPointerMove={onPointerDragMove} onPointerUp={onPointerDragEnd} onPointerCancel={onPointerDragEnd}><span aria-hidden="true">⠿</span></button>
+          <span className="drag-handle" aria-hidden="true" title="Drag to move (or use the status dropdown)">⠿</span>
           <button className="icon-button task-delete-button" type="button" aria-label={`Delete ${task.title || 'task'}`} onClick={() => onTaskDelete?.(task)}>×</button>
         </div>
       </div>

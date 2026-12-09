@@ -133,6 +133,50 @@ test('moves a task between columns by dragging it', async ({ page }) => {
   await expect(movedCard.locator('.task-status-dropdown')).toHaveValue('In Progress');
 });
 
+test('moves a task by dragging anywhere on the card body, not just the grip', async ({ page }) => {
+  await page.goto('/');
+  const card = page.locator('[data-testid="kanban-column"]').nth(0).locator('[data-testid="task-card"]').first();
+  await expect(card).toBeVisible();
+  const taskId = await card.getAttribute('data-task-id');
+  const title = card.locator('[data-testid="task-card-title"]');
+  const source = await title.boundingBox();
+  const destination = await page.locator('[data-testid="kanban-column"]').nth(2).boundingBox();
+  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(destination.x + destination.width / 2, destination.y + 100, { steps: 12 });
+  await page.mouse.up();
+  const movedCard = page.locator(`[data-testid="kanban-column"] [data-task-id="${taskId}"]`);
+  await expect(movedCard.locator('.task-status-dropdown')).toHaveValue('In Progress');
+});
+
+test('moves a task with a touch long-press drag (mobile)', async ({ page }) => {
+  await page.goto('/');
+  const card = page.locator('[data-testid="kanban-column"]').nth(0).locator('[data-testid="task-card"]').first();
+  await expect(card).toBeVisible();
+  const taskId = await card.getAttribute('data-task-id');
+  await page.evaluate(async (id) => {
+    const el = document.querySelector(`[data-task-id="${id}"]`);
+    const rect = el.getBoundingClientRect();
+    const startX = rect.left + rect.width / 2;
+    const startY = rect.top + 18;
+    const destination = document.querySelectorAll('[data-testid="kanban-column"]')[2].getBoundingClientRect();
+    const endX = destination.left + destination.width / 2;
+    const endY = destination.top + 80;
+    const fire = (type, x, y) => el.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 99, pointerType: 'touch', isPrimary: true, button: 0, clientX: x, clientY: y,
+    }));
+    fire('pointerdown', startX, startY);
+    await new Promise((resolve) => setTimeout(resolve, 400)); // hold past the long-press threshold
+    for (let step = 1; step <= 8; step += 1) {
+      fire('pointermove', startX + ((endX - startX) * step) / 8, startY + ((endY - startY) * step) / 8);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    fire('pointerup', endX, endY);
+  }, taskId);
+  const movedCard = page.locator(`[data-testid="kanban-column"] [data-task-id="${taskId}"]`);
+  await expect(movedCard.locator('.task-status-dropdown')).toHaveValue('In Progress');
+});
+
 test('stacks the board cleanly on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
