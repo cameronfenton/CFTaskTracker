@@ -111,6 +111,11 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         )
         .route("/api/tasks/{id}/activity", get(list_task_activity))
         .route("/api/tasks/{id}/subtasks", get(list_task_subtasks))
+        .route(
+            "/api/notifications",
+            get(list_notifications).post(mark_all_notifications_read),
+        )
+        .route("/api/notifications/{id}/read", post(mark_notification_read))
         .route("/api/export/tasks", get(export_tasks))
         .merge(
             Router::new()
@@ -301,13 +306,19 @@ mod tests {
     fn attachment_filenames_are_sanitized() {
         use super::{attachment_extension, sanitize_attachment_filename};
         // Directory parts are stripped (browsers may send full paths).
-        assert_eq!(sanitize_attachment_filename(r"C:\Users\me\report.pdf"), "report.pdf");
+        assert_eq!(
+            sanitize_attachment_filename(r"C:\Users\me\report.pdf"),
+            "report.pdf"
+        );
         assert_eq!(sanitize_attachment_filename("/tmp/data.csv"), "data.csv");
         // Control characters are removed.
         assert_eq!(sanitize_attachment_filename("na\u{7}me.txt"), "name.txt");
         // Empty/garbage names fall back to a generic label.
         assert_eq!(sanitize_attachment_filename(""), "attachment");
-        assert_eq!(sanitize_attachment_filename("   \u{1}\u{2}  "), "attachment");
+        assert_eq!(
+            sanitize_attachment_filename("   \u{1}\u{2}  "),
+            "attachment"
+        );
         // Extensions are reduced to safe lowercase alphanumerics, max 10 chars.
         assert_eq!(attachment_extension("photo.PNG"), "png");
         assert_eq!(attachment_extension("archive.tar.gz"), "gz");
@@ -324,6 +335,28 @@ mod tests {
         assert_eq!(percent_encode("a b&c=d"), "a%20b%26c%3Dd");
         assert_eq!(percent_encode("café.pdf"), "caf%C3%A9.pdf");
         assert_eq!(percent_encode("日本.xlsx"), "%E6%97%A5%E6%9C%AC.xlsx");
+    }
+
+    #[test]
+    fn mention_tokens_extracts_deduped_lowercase_tokens() {
+        use super::mention_tokens;
+        assert_eq!(
+            mention_tokens("hey @Cameron and @cameron! see @ana-louis. cc @bob"),
+            vec![
+                "cameron".to_owned(),
+                "ana-louis".to_owned(),
+                "bob".to_owned()
+            ]
+        );
+        assert_eq!(mention_tokens("no mentions here"), Vec::<String>::new());
+        assert_eq!(
+            mention_tokens("@x is a single character"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            mention_tokens("@first.last, @next_one+tag"),
+            vec!["first.last".to_owned(), "next_one+tag".to_owned()]
+        );
     }
 }
 
@@ -755,11 +788,12 @@ async fn reset_password(
     let password_hash = auth::hash_password_blocking(input.password).await?;
     let mut transaction = state.pool.begin().await?;
     // Claim the token conditionally so concurrent requests cannot reuse it.
-    let claimed = sqlx::query("UPDATE password_resets SET used_at = $1 WHERE id = $2 AND used_at IS NULL")
-        .bind(auth::now_ms())
-        .bind(reset.id)
-        .execute(&mut *transaction)
-        .await?;
+    let claimed =
+        sqlx::query("UPDATE password_resets SET used_at = $1 WHERE id = $2 AND used_at IS NULL")
+            .bind(auth::now_ms())
+            .bind(reset.id)
+            .execute(&mut *transaction)
+            .await?;
     if claimed.rows_affected() == 0 {
         return Err(invalid());
     }
@@ -2119,6 +2153,24 @@ async fn create_task(
     if let Some(sprint) = sprint_id {
         validate_sprint_membership(&state.pool, workspace.id, sprint).await?;
     }
+    // Precompute the assignment notification; the creator never notifies themselves.
+    let assignment_notification = if let Some(assignee_id) = input.assignee_id {
+        if assignee_id != user.id {
+            let actor_name = activity_user_name(&state.pool, Some(user.id)).await;
+            Some((
+                assignee_id,
+                format!(
+                    "{} assigned you \"{}\"",
+                    actor_name,
+                    truncate_activity_text(&title, 80)
+                ),
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let created_detail = format!("Created as {issue_type} ({priority})");
     let task_id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date, assignee_id, issue_type, parent_task_id, sprint_id)
@@ -2154,6 +2206,18 @@ async fn create_task(
     .bind(created_detail)
     .execute(&state.pool)
     .await?;
+    if let Some((assignee_id, summary)) = assignment_notification {
+        push_notification(
+            &state.pool,
+            assignee_id,
+            user.id,
+            workspace.id,
+            task_id,
+            "assignment",
+            &summary,
+        )
+        .await;
+    }
     let task = get_task(&state.pool, task_id, workspace.id).await?;
     Ok((StatusCode::CREATED, Json(task)))
 }
@@ -2331,6 +2395,24 @@ async fn update_task(
             ));
         }
     }
+    // Precompute the assignment notification for a newly assigned member.
+    let assignment_notification = if let Some(new_assignee) = assignee_id {
+        if new_assignee != user.id && assignee_id != existing.assignee_id {
+            let actor_name = activity_user_name(&state.pool, Some(user.id)).await;
+            Some((
+                new_assignee,
+                format!(
+                    "{} assigned you \"{}\"",
+                    actor_name,
+                    truncate_activity_text(&title, 80)
+                ),
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut transaction = state.pool.begin().await?;
     sqlx::query(
         "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, assignee_id = $6, issue_type = $7, parent_task_id = $8, sprint_id = $9,
@@ -2377,6 +2459,18 @@ async fn update_task(
         .await?;
     }
     transaction.commit().await?;
+    if let Some((new_assignee, summary)) = assignment_notification {
+        push_notification(
+            &state.pool,
+            new_assignee,
+            user.id,
+            workspace.id,
+            task_id,
+            "assignment",
+            &summary,
+        )
+        .await;
+    }
     Ok(Json(get_task(&state.pool, task_id, workspace.id).await?))
 }
 
@@ -2493,6 +2587,68 @@ async fn create_task_comment(
     .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;
+    // Notify the assignee and any @mentioned members; mentions take precedence
+    // over the plain comment notification for the same person.
+    let task_context = sqlx::query_as::<_, (Option<i64>, String)>(
+        "SELECT assignee_id, title FROM tasks WHERE id = $1",
+    )
+    .bind(task_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some((task_assignee, task_title)) = task_context {
+        let actor_name = activity_user_name(&state.pool, Some(user.id)).await;
+        let title_excerpt = truncate_activity_text(&task_title, 80);
+        let mentions = mention_tokens(body);
+        let members = sqlx::query_as::<_, (i64, String, String)>(
+            "SELECT m.user_id, u.display_name, u.email
+             FROM workspace_memberships m JOIN users u ON u.id = m.user_id
+             WHERE m.workspace_id = $1",
+        )
+        .bind(workspace.id)
+        .fetch_all(&state.pool)
+        .await?;
+        for (member_id, display_name, email) in members {
+            if member_id == user.id {
+                continue;
+            }
+            let local_part = email.split('@').next().unwrap_or_default().to_lowercase();
+            let name_words: Vec<String> = display_name
+                .to_lowercase()
+                .split(|character: char| !character.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .map(str::to_owned)
+                .collect();
+            let mentioned = mentions
+                .iter()
+                .any(|token| name_words.iter().any(|word| word == token) || local_part == *token);
+            if mentioned {
+                push_notification(
+                    &state.pool,
+                    member_id,
+                    user.id,
+                    workspace.id,
+                    task_id,
+                    "mention",
+                    &format!(
+                        "{} mentioned you in a comment on \"{}\"",
+                        actor_name, title_excerpt
+                    ),
+                )
+                .await;
+            } else if Some(member_id) == task_assignee {
+                push_notification(
+                    &state.pool,
+                    member_id,
+                    user.id,
+                    workspace.id,
+                    task_id,
+                    "comment",
+                    &format!("{} commented on \"{}\"", actor_name, title_excerpt),
+                )
+                .await;
+            }
+        }
+    }
     let comment = sqlx::query_as::<_, CommentView>(
         "SELECT c.id, c.body, c.author_id, u.display_name AS author_name, c.created_at
          FROM task_comments c JOIN users u ON u.id = c.author_id
@@ -2595,9 +2751,15 @@ async fn export_tasks(
     Query(query): Query<ExportQuery>,
 ) -> Result<Response, ApiError> {
     let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
-    let format = query.format.as_deref().unwrap_or("csv").to_ascii_lowercase();
+    let format = query
+        .format
+        .as_deref()
+        .unwrap_or("csv")
+        .to_ascii_lowercase();
     if !["csv", "json"].contains(&format.as_str()) {
-        return Err(ApiError::bad_request("Choose the csv or json export format."));
+        return Err(ApiError::bad_request(
+            "Choose the csv or json export format.",
+        ));
     }
     let rows = sqlx::query_as::<_, ExportTaskRow>(&format!(
         "{EXPORT_TASK_SELECT_SQL} WHERE t.workspace_id = $1 ORDER BY t.id LIMIT 5000"
@@ -2663,7 +2825,8 @@ async fn export_tasks(
                 csv_field(row.sprint_name.as_deref().unwrap_or("")),
                 row.comment_count.to_string(),
                 row.subtask_count.to_string(),
-                row.parent_task_id.map_or(String::new(), |id| id.to_string()),
+                row.parent_task_id
+                    .map_or(String::new(), |id| id.to_string()),
             ]
             .join(","),
         );
@@ -2711,7 +2874,10 @@ const ATTACHMENT_SELECT_SQL: &str = "SELECT a.id, a.task_id, a.original_filename
 /// and caps the length; falls back to a generic name when nothing survives.
 fn sanitize_attachment_filename(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("attachment");
-    let cleaned: String = base.chars().filter(|character| !character.is_control()).collect();
+    let cleaned: String = base
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return "attachment".to_owned();
@@ -2810,9 +2976,7 @@ async fn upload_task_attachment(
                 }
                 Ok(None) => break,
                 Err(_) => {
-                    return Err(ApiError::bad_request(
-                        "Could not read the uploaded file.",
-                    ));
+                    return Err(ApiError::bad_request("Could not read the uploaded file."));
                 }
             }
         }
@@ -2839,12 +3003,10 @@ async fn upload_task_attachment(
             ApiError::internal()
         })?;
     let path = directory.join(&stored_name);
-    tokio::fs::write(&path, &bytes)
-        .await
-        .map_err(|error| {
-            tracing::error!(error = %error, "attachment file could not be written");
-            ApiError::internal()
-        })?;
+    tokio::fs::write(&path, &bytes).await.map_err(|error| {
+        tracing::error!(error = %error, "attachment file could not be written");
+        ApiError::internal()
+    })?;
 
     let inserted = sqlx::query_scalar::<_, i64>(
         "INSERT INTO task_attachments (task_id, workspace_id, uploader_id, original_filename, stored_name, content_type, size_bytes)
@@ -2878,12 +3040,11 @@ async fn upload_task_attachment(
     .execute(&state.pool)
     .await?;
 
-    let attachment = sqlx::query_as::<_, AttachmentView>(&format!(
-        "{ATTACHMENT_SELECT_SQL} WHERE a.id = $1"
-    ))
-    .bind(attachment_id)
-    .fetch_one(&state.pool)
-    .await?;
+    let attachment =
+        sqlx::query_as::<_, AttachmentView>(&format!("{ATTACHMENT_SELECT_SQL} WHERE a.id = $1"))
+            .bind(attachment_id)
+            .fetch_one(&state.pool)
+            .await?;
     Ok((StatusCode::CREATED, Json(attachment)))
 }
 
@@ -2951,8 +3112,7 @@ async fn download_task_attachment(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| ApiError::not_found("Attachment not found."))?;
-    let path =
-        std::path::Path::new(&state.settings.attachments_dir).join(&attachment.stored_name);
+    let path = std::path::Path::new(&state.settings.attachments_dir).join(&attachment.stored_name);
     let bytes = tokio::fs::read(&path)
         .await
         .map_err(|error| {
@@ -2985,6 +3145,132 @@ async fn download_task_attachment(
         bytes,
     )
         .into_response())
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct NotificationView {
+    id: i64,
+    kind: String,
+    summary: String,
+    task_id: i64,
+    read_at: Option<i64>,
+    created_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NotificationList {
+    items: Vec<NotificationView>,
+    unread_count: i64,
+}
+
+/// Stores one notification; delivery is best-effort and never fails the
+/// originating request (a lost notification must not block a comment).
+async fn push_notification(
+    pool: &PgPool,
+    user_id: i64,
+    actor_id: i64,
+    workspace_id: i64,
+    task_id: i64,
+    kind: &str,
+    summary: &str,
+) {
+    if let Err(error) = sqlx::query(
+        "INSERT INTO notifications (user_id, actor_id, workspace_id, task_id, kind, summary)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(user_id)
+    .bind(actor_id)
+    .bind(workspace_id)
+    .bind(task_id)
+    .bind(kind)
+    .bind(summary)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(error = %error, kind, "notification could not be stored");
+    }
+}
+
+/// Extracts deduplicated lowercase @mention tokens from a comment body.
+/// Tokens keep letters, digits, and `. _ - +`; single-character tokens are
+/// ignored (too ambiguous to match a person).
+fn mention_tokens(body: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    for raw in body.split_whitespace() {
+        let Some(after_at) = raw.strip_prefix('@') else {
+            continue;
+        };
+        let captured: String = after_at
+            .chars()
+            .take_while(|character| {
+                character.is_alphanumeric() || matches!(character, '.' | '_' | '-' | '+')
+            })
+            .collect();
+        let token = captured
+            .trim_end_matches(|character: char| !character.is_alphanumeric())
+            .to_lowercase();
+        if token.chars().count() >= 2 && !tokens.contains(&token) {
+            tokens.push(token);
+        }
+    }
+    tokens
+}
+
+async fn list_notifications(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<Json<NotificationList>, ApiError> {
+    let items = sqlx::query_as::<_, NotificationView>(
+        "SELECT id, kind, summary, task_id, read_at, created_at
+         FROM notifications WHERE user_id = $1 ORDER BY id DESC LIMIT 50",
+    )
+    .bind(user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    let unread_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND read_at IS NULL",
+    )
+    .bind(user.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(NotificationList {
+        items,
+        unread_count,
+    }))
+}
+
+async fn mark_all_notifications_read(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, ApiError> {
+    sqlx::query("UPDATE notifications SET read_at = $1 WHERE user_id = $2 AND read_at IS NULL")
+        .bind(auth::now_ms())
+        .bind(user.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn mark_notification_read(
+    Path(notification_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, ApiError> {
+    let updated = sqlx::query(
+        "UPDATE notifications SET read_at = $1 WHERE id = $2 AND user_id = $3 AND read_at IS NULL",
+    )
+    .bind(auth::now_ms())
+    .bind(notification_id)
+    .bind(user.id)
+    .execute(&state.pool)
+    .await?;
+    if updated.rows_affected() == 0 {
+        // Either it is already read or it belongs to someone else.
+        return Err(ApiError::not_found("Notification not found."));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Serialize, FromRow)]

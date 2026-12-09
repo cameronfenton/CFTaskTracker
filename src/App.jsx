@@ -13,6 +13,12 @@ const featureRequestUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=feature_
 const bugReportUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=bug_report.md`;
 const priorities = ['Lowest', 'Low', 'Medium', 'High', 'Highest', 'Urgent'];
 const issueTypes = ['Task', 'Bug', 'Story', 'Epic'];
+const formatNotificationTime = (value) => {
+  if (!value) return '';
+  const date = new Date(`${value.replace(' ', 'T')}Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(date);
+};
 
 async function apiFetch(path, options = {}) {
   const { workspaceId, ...requestOptions } = options;
@@ -63,6 +69,8 @@ export default function App() {
   const [projectDescription, setProjectDescription] = useState('');
   const [projectError, setProjectError] = useState('');
   const [toast, setToast] = useState(null);
+  const [notifications, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [theme, setTheme] = useState(() => {
     try { return localStorage.getItem('cftasktracker-theme') || 'light'; } catch { return 'light'; }
   });
@@ -110,6 +118,35 @@ export default function App() {
       }
     }).catch(() => setAuthStatus('signedOut'));
   }, [acceptSession, inviteToken, notify]);
+
+  const loadNotifications = useCallback(async () => {
+    try {
+      const data = await apiFetch('/api/notifications');
+      setNotifications(data.items || []);
+      setUnreadCount(data.unreadCount || 0);
+    } catch { /* Notification polling is best-effort. */ }
+  }, []);
+
+  useEffect(() => {
+    if (authStatus !== 'signedIn') return undefined;
+    loadNotifications();
+    const timer = window.setInterval(loadNotifications, 60_000);
+    return () => window.clearInterval(timer);
+  }, [authStatus, loadNotifications]);
+
+  const markNotificationRead = useCallback(async (notificationId) => {
+    try {
+      await apiFetch(`/api/notifications/${encodeURIComponent(notificationId)}/read`, { method: 'POST' });
+      await loadNotifications();
+    } catch { /* Best-effort; the next poll will resync. */ }
+  }, [loadNotifications]);
+
+  const markAllNotificationsRead = useCallback(async () => {
+    try {
+      await apiFetch('/api/notifications', { method: 'POST' });
+      await loadNotifications();
+    } catch { /* Best-effort; the next poll will resync. */ }
+  }, [loadNotifications]);
 
   const loadTasks = useCallback(async (append = false, cursor = null) => {
     if (!workspaceId) return;
@@ -370,6 +407,26 @@ export default function App() {
           <button type="button" className="button button-quiet sprints-button" data-testid="sprints-button" onClick={() => setShowSprints(true)}>Sprints</button>
           <button type="button" className="button button-quiet team-button" onClick={() => setShowTeam(true)}>People</button>
           <button className="button button-quiet theme-toggle" type="button" data-testid="theme-toggle" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-pressed={theme === 'dark'} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}><span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span><span className="theme-toggle-label">{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span></button>
+          <details className="notification-menu" data-testid="notification-menu">
+            <summary className="icon-button notification-bell" data-testid="notification-bell" aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}>
+              <span aria-hidden="true">🔔</span>
+              {unreadCount > 0 && <span className="notification-badge" data-testid="notification-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+            </summary>
+            <div className="notification-panel">
+              <div className="notification-panel-header">
+                <strong>Notifications</strong>
+                {unreadCount > 0 && <button type="button" data-testid="notification-mark-all-read" onClick={markAllNotificationsRead}>Mark all read</button>}
+              </div>
+              <ul className="notification-list" data-testid="notification-list">
+                {notifications.length ? notifications.map((notification) => (
+                  <li key={notification.id} className={notification.readAt ? 'is-read' : 'is-unread'} data-testid="notification-item">
+                    <button type="button" className="notification-summary" data-testid={`notification-read-${notification.id}`} onClick={() => markNotificationRead(notification.id)}>{notification.summary}</button>
+                    <span className="notification-time">{formatNotificationTime(notification.createdAt)}</span>
+                  </li>
+                )) : <li className="notification-empty">No notifications yet.</li>}
+              </ul>
+            </div>
+          </details>
           <span className="user-chip" title={user.email}><span className="user-avatar">{user.name.slice(0, 1).toUpperCase()}</span><span className="user-name">{user.name}</span></span>
           <button type="button" className="button button-quiet sign-out-button" onClick={signOut}>Sign out</button>
           <button type="button" className="button button-primary" data-testid="add-task-button" onClick={() => setShowForm(true)}><span aria-hidden="true">＋</span> Add Task</button>
