@@ -101,6 +101,10 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
             put(update_sprint).delete(delete_sprint),
         )
         .route("/api/sprints/{id}/burndown", get(sprint_burndown))
+        .route(
+            "/api/wip-limits",
+            get(list_wip_limits).put(update_wip_limits),
+        )
         .route("/api/users/{id}/profile", get(profiles::get_user_profile))
         .route("/api/users/{id}/avatar", get(profiles::get_user_avatar))
         .route("/api/me/profile", put(profiles::update_my_profile))
@@ -319,6 +323,33 @@ mod tests {
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(csv_field("line\nbreak"), "\"line\nbreak\"");
         assert_eq!(csv_field("tab\tinside"), "tab\tinside");
+    }
+
+    #[test]
+    fn wip_limit_validation_rejects_unknown_statuses_and_bad_ranges() {
+        use std::collections::HashMap;
+
+        use super::validated_wip_limits;
+        let mut limits = HashMap::new();
+        limits.insert("In Progress".to_owned(), Some(4));
+        limits.insert("On Hold".to_owned(), None);
+        let validated = validated_wip_limits(&limits).unwrap();
+        // Sorted for a stable write order; nulls are legal (clear the column).
+        assert_eq!(
+            validated,
+            vec![
+                ("In Progress".to_owned(), Some(4)),
+                ("On Hold".to_owned(), None),
+            ]
+        );
+
+        limits.insert("Someday".to_owned(), Some(1));
+        assert!(validated_wip_limits(&limits).is_err());
+        limits.clear();
+        limits.insert("Backlog".to_owned(), Some(0));
+        assert!(validated_wip_limits(&limits).is_err());
+        limits.insert("Backlog".to_owned(), Some(100));
+        assert!(validated_wip_limits(&limits).is_err());
     }
 
     #[test]
@@ -2617,6 +2648,100 @@ async fn reorder_task(
     }
     transaction.commit().await?;
     Ok(Json(get_task(&state.pool, task_id, workspace.id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WipLimitsInput {
+    limits: HashMap<String, Option<i64>>,
+}
+
+/// Validates the whole WIP-limits set before anything is written: every key
+/// must be a known task status and every non-null limit a whole number in
+/// 1..=99. Returns (status, limit) pairs in a stable (sorted) order.
+fn validated_wip_limits(
+    limits: &HashMap<String, Option<i64>>,
+) -> Result<Vec<(String, Option<i64>)>, ApiError> {
+    let mut pairs: Vec<(String, Option<i64>)> = limits
+        .iter()
+        .map(|(status, limit)| (status.clone(), *limit))
+        .collect();
+    pairs.sort_by(|left, right| left.0.cmp(&right.0));
+    for (status, limit) in &pairs {
+        if !TASK_STATUSES.contains(&status.as_str()) {
+            return Err(ApiError::bad_request("Invalid task status."));
+        }
+        if let Some(value) = limit {
+            if !(1..=99).contains(value) {
+                return Err(ApiError::bad_request(
+                    "WIP limits are whole numbers between 1 and 99.",
+                ));
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+async fn fetch_wip_limits(
+    pool: &PgPool,
+    workspace_id: i64,
+) -> Result<HashMap<String, i64>, ApiError> {
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT status, wip_limit FROM column_limits WHERE workspace_id = $1")
+            .bind(workspace_id)
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// WIP limits for the active workspace: `{ "limits": { "<status>": n } }`.
+/// Columns without a row carry no limit.
+async fn list_wip_limits(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let limits = fetch_wip_limits(&state.pool, workspace.id).await?;
+    Ok(Json(json!({ "limits": limits })))
+}
+
+/// Replaces the whole WIP-limits set in one transaction: a null limit clears
+/// the column, an integer (1–99) sets it. The updated set is returned.
+async fn update_wip_limits(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<WipLimitsInput>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let pairs = validated_wip_limits(&input.limits)?;
+    let mut transaction = state.pool.begin().await?;
+    for (status, limit) in pairs {
+        match limit {
+            Some(value) => {
+                sqlx::query(
+                    "INSERT INTO column_limits (workspace_id, status, wip_limit) VALUES ($1, $2, $3)
+                     ON CONFLICT (workspace_id, status) DO UPDATE SET wip_limit = excluded.wip_limit",
+                )
+                .bind(workspace.id)
+                .bind(&status)
+                .bind(value)
+                .execute(&mut *transaction)
+                .await?;
+            }
+            None => {
+                sqlx::query("DELETE FROM column_limits WHERE workspace_id = $1 AND status = $2")
+                    .bind(workspace.id)
+                    .bind(&status)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
+    }
+    transaction.commit().await?;
+    let limits = fetch_wip_limits(&state.pool, workspace.id).await?;
+    Ok(Json(json!({ "limits": limits })))
 }
 
 async fn delete_task(
