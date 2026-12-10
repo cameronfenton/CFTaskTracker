@@ -12,7 +12,7 @@ const getDescendantIds = (teamId, teams) => {
   return descendants;
 };
 
-function TeamNode({ team, teams, members, isAdmin, onAddMember, onRemoveMember, onUpdate, onDelete }) {
+function TeamNode({ team, teams, members, isAdmin, onAddMember, onRemoveMember, onUpdate, onDelete, onViewProfile }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(team.name);
   const [parentTeamId, setParentTeamId] = useState(team.parentTeamId || '');
@@ -59,8 +59,10 @@ function TeamNode({ team, teams, members, isAdmin, onAddMember, onRemoveMember, 
           {team.members.map((member) => <div className="org-member-row" key={member.id}>
             {/* Org-chart members carry no avatarUrl (only /members does), so this
                 renders the initials fallback. */}
-            <Avatar name={member.name} className="member-avatar" />
-            <span className="member-identity"><strong>{member.name}</strong><small>{member.email}</small></span>
+            <button type="button" className="member-identity-button" data-testid={`org-member-profile-${member.id}`} onClick={() => onViewProfile?.(member)}>
+              <Avatar name={member.name} className="member-avatar" />
+              <span className="member-identity"><strong>{member.name}</strong><small>{member.email}</small></span>
+            </button>
             {isAdmin ? <select aria-label={`${member.name} team role`} value={member.role} onChange={(event) => onAddMember(team.id, member.id, event.target.value)}><option value="member">Member</option><option value="lead">Team lead</option></select> : <span className="member-role">{member.role === 'lead' ? 'Team lead' : 'Member'}</span>}
             {isAdmin && <button className="member-remove" type="button" onClick={() => onRemoveMember(team.id, member)}>Remove</button>}
           </div>)}
@@ -76,12 +78,12 @@ function TeamNode({ team, teams, members, isAdmin, onAddMember, onRemoveMember, 
           <button className="button button-quiet" type="submit" disabled={!userId}>Add</button>
         </form>}
       </div>
-      {children.length > 0 && <div className="org-team-children">{children.map((child) => <TeamNode key={child.id} team={child} teams={teams} members={members} isAdmin={isAdmin} onAddMember={onAddMember} onRemoveMember={onRemoveMember} onUpdate={onUpdate} onDelete={onDelete} />)}</div>}
+      {children.length > 0 && <div className="org-team-children">{children.map((child) => <TeamNode key={child.id} team={child} teams={teams} members={members} isAdmin={isAdmin} onAddMember={onAddMember} onRemoveMember={onRemoveMember} onUpdate={onUpdate} onDelete={onDelete} onViewProfile={onViewProfile} />)}</div>}
     </article>
   );
 }
 
-export default function WorkspaceMembersModal({ workspace, apiRequest, onClose }) {
+export default function WorkspaceMembersModal({ workspace, apiRequest, onViewProfile, onClose }) {
   const [members, setMembers] = useState([]);
   const [teams, setTeams] = useState([]);
   const [invitations, setInvitations] = useState([]);
@@ -192,8 +194,10 @@ export default function WorkspaceMembersModal({ workspace, apiRequest, onClose }
           <div className="workspace-tab-intro"><div><h3 className="workspace-section-title">Workspace members</h3><p>Manage access, roles, and pending team invitations.</p></div>{isAdmin && <button className="button button-primary" type="button" onClick={() => document.getElementById('invite-email')?.focus()}>Invite person</button>}</div>
           <div className="member-list">
             {members.map((member) => <div className="member-row" key={member.id}>
-              <Avatar name={member.name} src={member.avatarUrl || null} className="member-avatar" />
-              <span className="member-identity"><strong>{member.name}</strong><small>{member.email}</small></span>
+              <button type="button" className="member-identity-button" data-testid={`member-profile-${member.id}`} onClick={() => onViewProfile?.(member)}>
+                <Avatar name={member.name} src={member.avatarUrl || null} className="member-avatar" />
+                <span className="member-identity"><strong>{member.name}</strong><small>{member.email}</small></span>
+              </button>
               {isAdmin && member.role !== 'owner' ? <select aria-label={`${member.name} workspace role`} value={member.role} onChange={(event) => changeMemberRole(member, event.target.value)} disabled={busy || (workspace.role === 'admin' && member.role === 'admin')}><option value="member">Member</option><option value="admin">Admin</option></select> : <span className="member-role">{member.role}</span>}
               {isAdmin && member.role !== 'owner' && <button className="member-remove member-remove-danger" type="button" disabled={busy || (workspace.role === 'admin' && member.role === 'admin')} onClick={() => removeMember(member)}>Remove</button>}
             </div>)}
@@ -222,7 +226,7 @@ export default function WorkspaceMembersModal({ workspace, apiRequest, onClose }
             <button className="button button-primary" type="submit" disabled={busy}>{busy ? 'Adding…' : 'Add team'}</button>
           </form>}
           <div className="org-chart">
-            {rootTeams.map((team) => <TeamNode key={team.id} team={team} teams={teams} members={members} isAdmin={isAdmin} onAddMember={addTeamMember} onRemoveMember={removeTeamMember} onUpdate={updateTeam} onDelete={deleteTeam} />)}
+            {rootTeams.map((team) => <TeamNode key={team.id} team={team} teams={teams} members={members} isAdmin={isAdmin} onAddMember={addTeamMember} onRemoveMember={removeTeamMember} onUpdate={updateTeam} onDelete={deleteTeam} onViewProfile={onViewProfile} />)}
             {!teams.length && <p className="member-empty">No teams yet. Create your first team to start building the organization chart.</p>}
           </div>
         </>}

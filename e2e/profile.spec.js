@@ -148,3 +148,35 @@ test('uploads, replaces, and removes the profile photo', async ({ page }) => {
   await expect(page.getByTestId('profile-avatar-remove')).toHaveCount(0);
   await expect(chipAvatar).toHaveText(initial);
 });
+
+test('opens the read-only profile viewer over the People dialog and Escape closes only the top modal', async ({ page }) => {
+  // The member row doubles as a button now: clicking it stacks the read-only
+  // viewer over the People dialog.
+  await page.locator('.team-button').click();
+  const peopleModal = page.locator('.workspace-modal');
+  await expect(peopleModal).toBeVisible();
+
+  const ownRow = page.locator('.member-row').filter({ hasText: testAccount.email }).first();
+  await expect(ownRow).toBeVisible();
+  await ownRow.locator('.member-identity-button').click();
+
+  const viewer = page.getByTestId('profile-viewer');
+  await expect(viewer).toBeVisible();
+  // The viewer fetches GET /api/users/{id}/profile; the reset above cleared
+  // bio/links, so it shows the empty-state copy.
+  await expect(page.getByTestId('profile-viewer-bio')).toHaveText('No bio yet.');
+  await expect(page.getByTestId('profile-viewer-links')).toHaveText('No links yet.');
+
+  // Escape belongs to the top of the stack: the viewer closes, the People
+  // dialog underneath stays open.
+  await page.keyboard.press('Escape');
+  await expect(viewer).toBeHidden();
+  await expect(peopleModal).toBeVisible();
+
+  // Reopen and dismiss with the close button instead.
+  await ownRow.locator('.member-identity-button').click();
+  await expect(viewer).toBeVisible();
+  await page.getByTestId('profile-viewer-close').click();
+  await expect(viewer).toBeHidden();
+  await expect(peopleModal).toBeVisible();
+});

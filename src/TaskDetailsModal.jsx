@@ -50,7 +50,21 @@ const deriveBaseline = (source) => ({
   labels: labelKey(source.labels),
 });
 
-const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserId, canManageWorkspace, members = [], sprints = [], onTaskUpdate, focusComment = false, onClose }) => {
+// Avatar + name that opens the read-only profile viewer. Renders plain markup
+// when there is no author id to resolve (system-authored activity) or the hub
+// was mounted without profile click-throughs.
+function PersonButton({ id, name, avatarUrl, avatarClass, labelClass, label, onViewProfile, testId }) {
+  const avatar = <Avatar name={label} src={avatarUrl || null} className={avatarClass} />;
+  const text = <strong className={labelClass}>{label}</strong>;
+  if (!id || !onViewProfile) return <>{avatar}{text}</>;
+  return (
+    <button type="button" className="person-button" data-testid={testId} onClick={() => onViewProfile({ id, name, avatarUrl })}>
+      {avatar}{text}
+    </button>
+  );
+}
+
+const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserId, canManageWorkspace, members = [], sprints = [], onTaskUpdate, focusComment = false, onViewProfile, onClose }) => {
   const [fields, setFields] = useState(() => ({ ...deriveBaseline(task), labels: String(task.labels || '') }));
   const [baseline, setBaseline] = useState(() => deriveBaseline(task));
   const [saving, setSaving] = useState(false);
@@ -391,8 +405,7 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
         <ul className="comment-list" data-testid="task-comment-list">
           {comments.length ? comments.map((comment) => (
             <li key={comment.id} data-testid="task-comment">
-              <Avatar name={comment.authorName} src={comment.authorAvatarUrl || null} className="comment-avatar" />
-              <span className="comment-author">{comment.authorName}</span>
+              <PersonButton id={comment.authorId} name={comment.authorName} avatarUrl={comment.authorAvatarUrl} avatarClass="comment-avatar" labelClass="comment-author" label={comment.authorName} onViewProfile={onViewProfile} testId="comment-author-button" />
               <span className="comment-meta">{formatTimestamp(comment.createdAt)}</span>
               <p>{comment.body}</p>
             </li>
@@ -408,8 +421,7 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
         <ul className="activity-list" data-testid="task-activity-list">
           {activity.length ? activity.map((entry) => (
             <li key={entry.id} className="activity-entry">
-              <Avatar name={entry.actorName || 'Someone'} src={entry.actorAvatarUrl || null} className="activity-avatar" />
-              <strong>{entry.actorName || 'Someone'}</strong>
+              <PersonButton id={entry.actorId} name={entry.actorName} avatarUrl={entry.actorAvatarUrl} avatarClass="activity-avatar" label={entry.actorName || 'Someone'} onViewProfile={onViewProfile} testId="activity-actor-button" />
               <span>{activitySentence(entry)}</span>
               {entry.detail ? <span className="activity-detail">{entry.detail}</span> : null}
               <span className="comment-meta">{formatTimestamp(entry.createdAt)}</span>

@@ -155,6 +155,11 @@
 .member-identity { display: grid; flex: 1; gap: 3px; min-width: 0; }
 .member-identity strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .member-identity small { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+/* Avatar + name open the read-only profile viewer; the button replaces the two
+   siblings it wraps as the .member-row flex item. */
+.member-identity-button { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; padding: 2px 4px; border: none; border-radius: 8px; color: inherit; background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.member-identity-button:hover strong, .member-identity-button:focus-visible strong { color: var(--accent); }
+.member-identity-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .member-role { color: var(--muted); font-size: 11px; text-transform: capitalize; }
 .member-empty { color: var(--muted); font-size: 12px; }
 .invite-title { margin-top: 26px; }
@@ -409,6 +414,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .comment-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcfe; }
 .comment-list li.task-details-empty { border: 1px dashed var(--line); background: transparent; }
 .comment-author { color: var(--ink); font-size: 11.5px; font-weight: 700; }
+/* Comment authors and activity actors open the read-only profile viewer. */
+.person-button { display: inline-flex; align-items: center; gap: 7px; padding: 0; border: none; border-radius: 7px; color: inherit; background: transparent; font: inherit; cursor: pointer; }
+.person-button:hover strong { color: var(--accent); }
+.person-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .comment-meta { margin-left: 7px; color: #97a1b5; font-size: 10.5px; }
 .comment-list .comment-meta { margin-left: 0; }
 .comment-list p { flex-basis: 100%; margin: 5px 0 0; color: #535f77; font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
@@ -469,6 +478,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .app-shell.theme-dark .comment-author,
 .app-shell.theme-dark .activity-entry strong { color: var(--title-color); }
 .app-shell.theme-dark .activity-detail { color: #8fa0b5; }
+.app-shell.theme-dark .profile-viewer-bio p { color: #b9c3d6; }
+.app-shell.theme-dark .profile-viewer-links a { border-color: var(--line); background-color: var(--input-surface); }
 .sprint-modal { width: min(100%, 640px); max-height: 86vh; overflow-y: auto; }
 .sprint-create-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 9px; }
 .sprint-create-form label { min-width: 0; }
@@ -559,6 +570,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .profile-error { margin: 2px 0 0; color: #bf4754; font-size: 12px; }
 .profile-modal-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--line); }
 .profile-saved { margin-right: auto; color: #2f855a; font-size: 11.5px; font-weight: 700; }
+/* Read-only viewer (ProfileViewer.jsx) reuses .profile-modal/.profile-avatar
+   and adds the bio + link list. */
+.profile-viewer { width: min(100%, 440px); }
+.profile-viewer-bio, .profile-viewer-links { display: grid; gap: 6px; margin-top: 16px; }
+.profile-viewer-bio p { margin: 0; color: #535f77; font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.profile-viewer-empty { margin: 0; color: #97a1b5; font-size: 11.5px; }
+.profile-viewer-links ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.profile-viewer-links a { display: grid; gap: 2px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background-color: #fbfcfe; text-decoration: none; }
+.profile-viewer-links a:hover { border-color: var(--accent); }
+.profile-viewer-links a strong { font-size: 11.5px; }
+.profile-viewer-links a span { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.theme-dark .profile-modal { border-color: var(--line); background: var(--surface); box-shadow: 0 24px 70px rgba(0, 0, 0, .35); }
 .app-shell.theme-dark .profile-modal-header { border-color: var(--line); }
 .app-shell.theme-dark .profile-avatar { color: #9bf0e6; background: #17454c; }

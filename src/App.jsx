@@ -7,6 +7,7 @@ import TaskDetailsModal from './TaskDetailsModal';
 import SprintModal from './SprintModal';
 import WorkspaceMembersModal from './WorkspaceMembersModal';
 import ProfileModal from './ProfileModal';
+import ProfileViewer from './ProfileViewer';
 import ModalBackdrop from './ModalBackdrop';
 import Avatar from './Avatar';
 import { friendlyFetchError } from './requestError';
@@ -69,6 +70,10 @@ export default function App() {
   const [openTask, setOpenTask] = useState(null);
   const [showTeam, setShowTeam] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  // Read-only profile card for ANY user (member rows, comment authors,
+  // activity actors). Stacks over whatever modal opened it; Escape closes the
+  // top of the stack only (ModalBackdrop tracks the stack).
+  const [viewProfile, setViewProfile] = useState(null);
   // Bumped whenever the profile changes so the header chip's avatar <img>
   // refetches: the avatar URL itself never changes and the server caches it.
   const [avatarNonce, setAvatarNonce] = useState(0);
@@ -121,6 +126,12 @@ export default function App() {
       ? { ...current, name: profile.name, avatarUrl: profile.avatarUrl || null }
       : current));
     setAvatarNonce((current) => current + 1);
+  }, []);
+
+  // Any avatar/name in the app can open the read-only viewer for that person.
+  const openProfile = useCallback((person) => {
+    if (!person?.id) return;
+    setViewProfile({ id: person.id, name: person.name || null, avatarUrl: person.avatarUrl || null });
   }, []);
 
   useEffect(() => {
@@ -519,12 +530,13 @@ export default function App() {
       </section>
 
       {showForm && <ModalBackdrop onClose={() => setShowForm(false)}><TaskForm members={members} sprints={sprints} onCreate={createTask} onClose={() => setShowForm(false)} /></ModalBackdrop>}
-      {openTask && <ModalBackdrop onClose={() => setOpenTask(null)}><TaskDetailsModal task={openTask.task} focusComment={openTask.focusComment} members={members} sprints={sprints} onTaskUpdate={updateTask} workspaceId={workspaceId} apiRequest={apiFetch} apiBase={API_BASE} currentUserId={user?.id} canManageWorkspace={activeWorkspace?.role === 'owner' || activeWorkspace?.role === 'admin'} onClose={() => setOpenTask(null)} /></ModalBackdrop>}
+      {openTask && <ModalBackdrop onClose={() => setOpenTask(null)}><TaskDetailsModal task={openTask.task} focusComment={openTask.focusComment} members={members} sprints={sprints} onTaskUpdate={updateTask} workspaceId={workspaceId} apiRequest={apiFetch} apiBase={API_BASE} currentUserId={user?.id} onViewProfile={openProfile} canManageWorkspace={activeWorkspace?.role === 'owner' || activeWorkspace?.role === 'admin'} onClose={() => setOpenTask(null)} /></ModalBackdrop>}
       {showSprints && <ModalBackdrop onClose={() => setShowSprints(false)}><SprintModal sprints={sprints} workspaceId={workspaceId} apiRequest={apiFetch} onSprintsChanged={loadSprints} onClose={() => setShowSprints(false)} /></ModalBackdrop>}
-      {showTeam && activeWorkspace && <WorkspaceMembersModal workspace={activeWorkspace} apiRequest={apiFetch} onClose={() => setShowTeam(false)} />}
+      {showTeam && activeWorkspace && <WorkspaceMembersModal workspace={activeWorkspace} apiRequest={apiFetch} onViewProfile={openProfile} onClose={() => setShowTeam(false)} />}
       {showProfile && <ModalBackdrop onClose={() => setShowProfile(false)}><ProfileModal user={user} apiRequest={apiFetch} onProfileSaved={applyProfileUpdate} onClose={() => setShowProfile(false)} /></ModalBackdrop>}
       {showWorkspaceForm && <ModalBackdrop onClose={() => setShowWorkspaceForm(false)}><form className="task-form-modal workspace-create-modal" onSubmit={createWorkspace}><h2>Create a workspace</h2><label>Workspace name<input required minLength="2" maxLength="80" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Studio North" /></label>{workspaceError && <p role="alert">{workspaceError}</p>}<button type="submit">Create workspace</button><button type="button" onClick={() => setShowWorkspaceForm(false)}>Cancel</button></form></ModalBackdrop>}
       {showProjectForm && <ModalBackdrop onClose={() => setShowProjectForm(false)}><form className="task-form-modal workspace-create-modal" data-testid="project-form-modal" onSubmit={submitProjectForm}><h2>{projectFormId ? 'Edit project' : 'Create a project'}</h2><label>Project name<input data-testid="project-name-input" required minLength="2" maxLength="80" value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Studio North" /></label><label>Description<input maxLength="2000" value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} placeholder="What is this project about?" /></label>{projectError && <p role="alert">{projectError}</p>}<button type="submit" data-testid="project-submit-button">{projectFormId ? 'Save project' : 'Create project'}</button><button type="button" onClick={() => setShowProjectForm(false)}>Cancel</button></form></ModalBackdrop>}
+      {viewProfile && <ModalBackdrop onClose={() => setViewProfile(null)}><ProfileViewer userId={viewProfile.id} name={viewProfile.name} avatarUrl={viewProfile.avatarUrl} apiRequest={apiFetch} onClose={() => setViewProfile(null)} /></ModalBackdrop>}
       {toast && <div className={`toast toast-${toast.type}`} data-testid="toast" role="status" aria-live="polite">{toast.message}</div>}
     </main>
   );
