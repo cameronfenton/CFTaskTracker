@@ -109,6 +109,8 @@ Copy `.env.example` to `.env` and adjust. The variables that matter most:
 | `SMTP_HOST` (+ friends)      | Activates invitation and password-reset email; off when unset        |
 | `ATTACHMENTS_DIR`            | Where attachment bytes are stored (default `attachments/`)           |
 | `ATTACHMENT_MAX_BYTES`       | Largest accepted upload (default 10 MiB)                             |
+| `AVATARS_DIR`                | Where profile-photo bytes are stored (default `avatars/`)            |
+| `AVATAR_MAX_BYTES`           | Largest accepted profile photo (default 2 MiB)                       |
 | `VITE_API_BASE`              | API URL for the built frontend (empty for local dev)                 |
 | `VITE_GITHUB_REPOSITORY_URL` | Public repo URL behind the in-app feature-request / bug-report links |
 

@@ -24,6 +24,10 @@
 /attachments/
 /backend/attachments/
 
+# Profile photo files (same rule as attachments)
+/avatars/
+/backend/avatars/
+
 # Logs, editor files, and temporary work copies
 *.log
 npm-debug.log*

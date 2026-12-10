@@ -4,6 +4,7 @@ mod db;
 mod email;
 mod error;
 mod import_sqlite;
+mod profiles;
 mod routes;
 mod state;
 

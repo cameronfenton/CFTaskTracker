@@ -28,6 +28,7 @@ pub struct AuthUser {
     pub email: String,
     pub name: String,
     pub session_hash: String,
+    pub avatar_stored_name: Option<String>,
 }
 
 #[derive(FromRow, Clone)]
@@ -38,6 +39,7 @@ pub struct UserRecord {
     pub password_hash: String,
     pub password_salt: String,
     pub password_scheme: String,
+    pub avatar_stored_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -46,6 +48,7 @@ pub struct UserView {
     pub id: i64,
     pub email: String,
     pub name: String,
+    pub avatar_url: Option<String>,
 }
 
 impl From<&AuthUser> for UserView {
@@ -54,8 +57,14 @@ impl From<&AuthUser> for UserView {
             id: user.id,
             email: user.email.clone(),
             name: user.name.clone(),
+            avatar_url: user.avatar_stored_name.clone().map(|_| avatar_url(user.id)),
         }
     }
+}
+
+/// Public URL path that serves a user's current profile photo (if any).
+pub fn avatar_url(user_id: i64) -> String {
+    format!("/api/users/{user_id}/avatar")
 }
 
 #[derive(FromRow)]
@@ -64,6 +73,7 @@ struct AuthRow {
     email: String,
     display_name: String,
     token_hash: String,
+    avatar_stored_name: Option<String>,
 }
 
 pub async fn require_auth(
@@ -75,7 +85,8 @@ pub async fn require_auth(
     if let Some(token) = read_api_token(request.headers()) {
         let mut request = request;
         let row = sqlx::query_as::<_, AuthRow>(
-            "SELECT u.id, u.email, u.display_name, t.token_hash
+            "SELECT u.id, u.email, u.display_name, t.token_hash,
+                    u.avatar_stored_name
              FROM api_tokens t JOIN users u ON u.id = t.user_id
              WHERE t.token_hash = $1",
         )
@@ -96,6 +107,7 @@ pub async fn require_auth(
             name: row.display_name,
             // No session backs a PAT; logout only clears cookie sessions.
             session_hash: String::new(),
+            avatar_stored_name: row.avatar_stored_name,
         });
         return Ok(next.run(request).await);
     }
@@ -104,7 +116,8 @@ pub async fn require_auth(
     let token = read_session_cookie(request.headers())
         .ok_or_else(|| ApiError::unauthorized("Sign in to continue."))?;
     let row = sqlx::query_as::<_, AuthRow>(
-        "SELECT u.id, u.email, u.display_name, s.token_hash
+        "SELECT u.id, u.email, u.display_name, s.token_hash,
+                u.avatar_stored_name
          FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = $1 AND s.expires_at > $2",
     )
@@ -119,6 +132,7 @@ pub async fn require_auth(
         email: row.email,
         name: row.display_name,
         session_hash: row.token_hash,
+        avatar_stored_name: row.avatar_stored_name,
     });
     Ok(next.run(request).await)
 }
@@ -316,6 +330,7 @@ mod tests {
             password_hash,
             password_salt: password_salt.to_owned(),
             password_scheme: password_scheme.to_owned(),
+            avatar_stored_name: None,
         }
     }
 

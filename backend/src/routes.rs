@@ -22,6 +22,7 @@ use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use crate::{
     auth::{self, AuthUser, INVITE_TTL_MS, UserRecord},
     error::ApiError,
+    profiles,
     state::AppState,
 };
 
@@ -100,6 +101,9 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
             put(update_sprint).delete(delete_sprint),
         )
         .route("/api/sprints/{id}/burndown", get(sprint_burndown))
+        .route("/api/users/{id}/profile", get(profiles::get_user_profile))
+        .route("/api/users/{id}/avatar", get(profiles::get_user_avatar))
+        .route("/api/me/profile", put(profiles::update_my_profile))
         .route("/api/tasks", get(list_tasks).post(create_task))
         .route(
             "/api/tasks/{id}",
@@ -131,11 +135,25 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
                     "/api/tasks/{id}/attachments/{attachment_id}/download",
                     get(download_task_attachment),
                 )
-                // Attachment uploads are the one endpoint allowed past the
-                // global 1 MiB body limit; this raises the limit (plus
-                // multipart overhead) for just these routes.
+                // Attachment uploads are allowed past the global 1 MiB body
+                // limit; this raises the limit (plus multipart overhead) for
+                // just these routes. DefaultBodyLimit overwrites the request
+                // extension as it passes through each layer, so the
+                // innermost (route-specific) layer wins over the global one.
                 .layer(axum::extract::DefaultBodyLimit::max(
                     state.settings.attachment_max_bytes + 65_536,
+                )),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    "/api/me/avatar",
+                    post(profiles::upload_my_avatar).delete(profiles::delete_my_avatar),
+                )
+                // Profile photos get the same body-limit override as
+                // attachments, scaled to the avatar cap.
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    state.settings.avatar_max_bytes + 65_536,
                 )),
         )
         .route_layer(middleware::from_fn_with_state(
@@ -579,6 +597,8 @@ async fn register(
         email,
         name,
         session_hash: String::new(),
+        // A brand-new account never has an avatar yet.
+        avatar_stored_name: None,
     };
     let workspaces = workspaces_for_user(&state.pool, user_id).await?;
     let token = auth::create_session(&state.pool, user_id).await?;
@@ -606,7 +626,8 @@ async fn login(
     let email = normalize_email(&input.email)
         .ok_or_else(|| ApiError::unauthorized("Email or password is incorrect."))?;
     let user = sqlx::query_as::<_, UserRecord>(
-        "SELECT id, email, display_name, password_hash, password_salt, password_scheme
+        "SELECT id, email, display_name, password_hash, password_salt, password_scheme,
+                avatar_stored_name
          FROM users WHERE email = $1",
     )
     .bind(email)
@@ -633,6 +654,7 @@ async fn login(
         email: user.email,
         name: user.display_name,
         session_hash: String::new(),
+        avatar_stored_name: user.avatar_stored_name,
     };
     let workspaces = workspaces_for_user(&state.pool, auth_user.id).await?;
     let active_workspace_id = workspaces.first().map(|workspace| workspace.id);
@@ -704,7 +726,8 @@ async fn forgot_password(
     auth_rate_limit(&state, &headers, peer).await?;
     if let Some(email) = normalize_email(&input.email) {
         let user = sqlx::query_as::<_, UserRecord>(
-            "SELECT id, email, display_name, password_hash, password_salt, password_scheme
+            "SELECT id, email, display_name, password_hash, password_salt, password_scheme,
+                    avatar_stored_name
              FROM users WHERE email = $1",
         )
         .bind(&email)
@@ -878,6 +901,7 @@ struct MemberView {
     name: String,
     email: String,
     role: String,
+    avatar_url: Option<String>,
     joined_at: String,
 }
 
@@ -888,7 +912,9 @@ async fn list_members(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = workspace_from_path(&state.pool, user.id, workspace_id).await?;
     let members = sqlx::query_as::<_, MemberView>(
-        "SELECT u.id, u.display_name AS name, u.email, wm.role, wm.created_at AS joined_at
+        "SELECT u.id, u.display_name AS name, u.email, wm.role,
+                CASE WHEN u.avatar_stored_name IS NOT NULL THEN '/api/users/' || u.id || '/avatar' ELSE NULL END AS avatar_url,
+                wm.created_at AS joined_at
          FROM workspace_memberships wm JOIN users u ON u.id = wm.user_id
          WHERE wm.workspace_id = $1
          ORDER BY CASE wm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.display_name",
@@ -1817,6 +1843,7 @@ struct TaskView {
     workspace_id: Option<i64>,
     assignee_id: Option<i64>,
     assignee_name: Option<String>,
+    assignee_avatar_url: Option<String>,
     labels: String,
     comment_count: i64,
     attachment_count: i64,
@@ -1829,6 +1856,7 @@ struct TaskView {
 const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
          t.created_at, t.updated_at, t.project_id, t.workspace_id, t.assignee_id,
          u.display_name AS assignee_name,
+         CASE WHEN u.avatar_stored_name IS NOT NULL THEN '/api/users/' || t.assignee_id || '/avatar' ELSE NULL END AS assignee_avatar_url,
          COALESCE((SELECT string_agg(tl.label, ',' ORDER BY tl.label) FROM task_labels tl WHERE tl.task_id = t.id), '') AS labels,
          (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.id) AS comment_count,
          (SELECT COUNT(*) FROM task_attachments ta WHERE ta.task_id = t.id) AS attachment_count,
@@ -2528,6 +2556,7 @@ struct CommentView {
     body: String,
     author_id: i64,
     author_name: String,
+    author_avatar_url: Option<String>,
     created_at: String,
 }
 
@@ -2535,7 +2564,9 @@ struct CommentView {
 #[serde(rename_all = "camelCase")]
 struct ActivityView {
     id: i64,
+    actor_id: Option<i64>,
     actor_name: Option<String>,
+    actor_avatar_url: Option<String>,
     action: String,
     detail: String,
     created_at: String,
@@ -2572,7 +2603,9 @@ async fn list_task_comments(
     let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
     ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
     let comments = sqlx::query_as::<_, CommentView>(
-        "SELECT c.id, c.body, c.author_id, u.display_name AS author_name, c.created_at
+        "SELECT c.id, c.body, c.author_id, u.display_name AS author_name,
+                CASE WHEN u.avatar_stored_name IS NOT NULL THEN '/api/users/' || u.id || '/avatar' ELSE NULL END AS author_avatar_url,
+                c.created_at
          FROM task_comments c JOIN users u ON u.id = c.author_id
          WHERE c.task_id = $1 ORDER BY c.id",
     )
@@ -2679,7 +2712,9 @@ async fn create_task_comment(
         }
     }
     let comment = sqlx::query_as::<_, CommentView>(
-        "SELECT c.id, c.body, c.author_id, u.display_name AS author_name, c.created_at
+        "SELECT c.id, c.body, c.author_id, u.display_name AS author_name,
+                CASE WHEN u.avatar_stored_name IS NOT NULL THEN '/api/users/' || u.id || '/avatar' ELSE NULL END AS author_avatar_url,
+                c.created_at
          FROM task_comments c JOIN users u ON u.id = c.author_id
          WHERE c.id = $1",
     )
@@ -2715,7 +2750,9 @@ async fn list_task_activity(
     let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
     ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
     let activity = sqlx::query_as::<_, ActivityView>(
-        "SELECT a.id, u.display_name AS actor_name, a.action, a.detail, a.created_at
+        "SELECT a.id, a.actor_id, u.display_name AS actor_name,
+                CASE WHEN u.avatar_stored_name IS NOT NULL THEN '/api/users/' || a.actor_id || '/avatar' ELSE NULL END AS actor_avatar_url,
+                a.action, a.detail, a.created_at
          FROM task_activity a LEFT JOIN users u ON u.id = a.actor_id
          WHERE a.task_id = $1 ORDER BY a.id DESC LIMIT 100",
     )

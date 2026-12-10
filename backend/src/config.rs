@@ -25,6 +25,10 @@ pub struct Settings {
     pub attachments_dir: String,
     /// Largest accepted attachment, in bytes.
     pub attachment_max_bytes: usize,
+    /// Directory profile photo files are stored in (same pattern as attachments).
+    pub avatars_dir: String,
+    /// Largest accepted profile photo, in bytes.
+    pub avatar_max_bytes: usize,
 }
 
 impl Settings {
@@ -99,6 +103,25 @@ impl Settings {
             anyhow::bail!("ATTACHMENT_MAX_BYTES must be a positive number of bytes");
         }
 
+        let avatars_dir = env::var("AVATARS_DIR")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "avatars".to_owned());
+        let avatar_max_bytes = env::var("AVATAR_MAX_BYTES")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<usize>()
+                    .context("AVATAR_MAX_BYTES must be a positive number of bytes")
+            })
+            .transpose()?
+            .unwrap_or(2 * 1024 * 1024);
+        if avatar_max_bytes == 0 {
+            anyhow::bail!("AVATAR_MAX_BYTES must be a positive number of bytes");
+        }
+
         Ok(Self {
             port,
             database_url,
@@ -108,6 +131,8 @@ impl Settings {
             smtp,
             attachments_dir,
             attachment_max_bytes,
+            avatars_dir,
+            avatar_max_bytes,
         })
     }
 }

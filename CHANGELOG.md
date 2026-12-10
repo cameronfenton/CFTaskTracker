@@ -4,6 +4,7 @@ User-facing changes are recorded here. This project follows Semantic Versioning:
 
 ## [Unreleased]
 
+- Added user profiles: every user now has a bio (≤500 characters), an optional profile photo, and up to 8 social links (website, GitHub, LinkedIn, X, Mastodon, YouTube — one per platform, http/https only). Photos are validated by magic bytes (PNG, JPEG, WebP, GIF), capped by `AVATAR_MAX_BYTES` (default 2 MiB), and stored on disk under `AVATARS_DIR` (default `avatars/`, gitignored); replacing or deleting a photo removes the old file. Avatar URLs now ride along on workspace members, task assignees, comment authors, and activity-feed entries. API: `GET /api/users/{id}/profile`, `PUT /api/me/profile`, `POST/DELETE /api/me/avatar`, `GET /api/users/{id}/avatar`.
 - Reworked board card dragging: the whole task card is the drag target (no grip handle), the mouse activates after a 4px threshold, and touch uses a 300ms long-press so swipes still scroll. A floating drag ghost follows the pointer with a velocity-based tilt that leans in the direction of travel; drops settle with a spring animation. All of it respects `prefers-reduced-motion`.
 - Modals (task form, task details, sprints, workspace members, workspace/project forms) now close on an outside click and on Escape.
 - Mobile layout polish: the board header wraps responsively on narrow screens, and the notifications/export dropdowns become bottom-anchored sheets under 640px so they never anchor past the viewport edge.
