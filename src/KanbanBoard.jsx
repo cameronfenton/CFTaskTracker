@@ -54,8 +54,15 @@ const TOUCH_SCROLL_CANCEL_PX = 10;
 const INTERACTIVE_SELECTOR = 'button, a, select, input, textarea, label, [role="button"], [contenteditable="true"]';
 
 export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, onTaskDelete, onTaskOpen, onViewProfile, manualOrder = false, wipLimits = {}, onWipLimitChange, workspaceId = null }) {
+  const boardRef = useRef(null);
   const [dropTarget, setDropTarget] = useState('');
   const [landedTaskId, setLandedTaskId] = useState(null);
+  // Keyboard movement (a11y pass): the id of the card whose DOM node should
+  // receive focus after the next render (the card moves to a new column's
+  // list, so React remounts it and focus would otherwise be lost), and the
+  // polite live-region text announcing moves to screen readers.
+  const [pendingFocusId, setPendingFocusId] = useState(null);
+  const [announcement, setAnnouncement] = useState('');
   // Where the dragged card would land: { status, insertIndex, beforeId }.
   // insertIndex counts the column's NON-dragged cards (the dragged card stays
   // mounted as the dashed placeholder); beforeId is the DOM id of the card the
@@ -79,6 +86,101 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, o
   useEffect(() => {
     setCollapsedColumns(loadCollapsedColumns(workspaceId));
   }, [workspaceId]);
+
+  // Re-focus the moved card once it has re-rendered in its new column.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `tasks` is a trigger-only dep — the effect reads the DOM, and must re-run when the reorder lands in a later render than the setPendingFocusId.
+  useEffect(() => {
+    if (pendingFocusId == null) return;
+    boardRef.current?.querySelector(`[data-testid="task-card"][data-task-id="${pendingFocusId}"]`)?.focus();
+    setPendingFocusId(null);
+  }, [pendingFocusId, tasks]);
+
+  const focusCardById = (taskId) => {
+    boardRef.current?.querySelector(`[data-testid="task-card"][data-task-id="${taskId}"]`)?.focus();
+  };
+
+  // Keyboard movement (a11y pass). Cards are focusable list items. Plain arrow
+  // keys rove focus (up/down within a column; left/right across columns,
+  // skipping empty ones and clamping the row index); Ctrl/Cmd + arrows MOVE the
+  // card: left/right relocate it to the adjacent column appended at the end
+  // (matching a cross-column drag), up/down reorder within the column (manual
+  // order only — sorted views have no meaningful in-column position, same rule
+  // as pointer drags). Enter/Space opens the task hub, mirroring a click on the
+  // card body. Moves go through the same onTaskReorder endpoint as drags;
+  // pendingFocusId re-focuses the card after it remounts in its new column and
+  // the live region announces the result.
+  const handleCardKeyDown = (event, task, index, columnTasks) => {
+    // Inner controls (comment/delete/assignee buttons, the status select) own
+    // their own keys; only the card element itself handles these shortcuts.
+    if (event.target !== event.currentTarget) return;
+    const title = task.title || 'Task';
+    const moveModifier = event.ctrlKey || event.metaKey;
+    const columnIndex = columns.findIndex((column) => column.status === task.status);
+
+    if (!moveModifier) {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        onTaskOpen?.(task);
+        return;
+      }
+      let target = null;
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        const nextIndex = index + (event.key === 'ArrowDown' ? 1 : -1);
+        if (nextIndex >= 0 && nextIndex < columnTasks.length) target = columnTasks[nextIndex];
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        const direction = event.key === 'ArrowRight' ? 1 : -1;
+        // Rove across columns, skipping empty ones, clamped to the row index.
+        for (let next = columnIndex + direction; next >= 0 && next < columns.length; next += direction) {
+          const list = sortColumnTasks(tasks.filter((item) => item.status === columns[next].status));
+          if (list.length) {
+            target = list[Math.min(index, list.length - 1)];
+            break;
+          }
+        }
+      } else {
+        return;
+      }
+      if (!target) return; // at the edge: let the page scroll instead
+      event.preventDefault();
+      focusCardById(target.id);
+      return;
+    }
+
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      const targetIndex = columnIndex + (event.key === 'ArrowRight' ? 1 : -1);
+      if (targetIndex < 0 || targetIndex >= columns.length) return;
+      event.preventDefault();
+      const target = columns[targetIndex];
+      // A collapsed column hides its list — expand it so the card (and the
+      // re-focus effect) has somewhere to land.
+      if (collapsedColumns.has(target.status)) toggleColumnCollapsed(target.status);
+      const targetCount = tasks.filter((item) => item.status === target.status).length;
+      onTaskReorder?.(task, { status: target.status, beforeId: null });
+      setLandedTaskId(task.id);
+      window.setTimeout(() => setLandedTaskId((current) => (current === task.id ? null : current)), 700);
+      setPendingFocusId(task.id);
+      setAnnouncement(`${title} moved to ${target.title}, position ${targetCount + 1} of ${targetCount + 1}.`);
+      return;
+    }
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      const direction = event.key === 'ArrowDown' ? 1 : -1;
+      const nextIndex = index + direction;
+      if (nextIndex < 0 || nextIndex >= columnTasks.length) return;
+      event.preventDefault();
+      if (!manualOrder) {
+        setAnnouncement('Reordering within a column requires manual sort order.');
+        return;
+      }
+      // Swap with the neighbour: land directly above the card being passed
+      // (moving up), or above the card after it (moving down; null = end).
+      const beforeId = direction === -1
+        ? columnTasks[index - 1].id
+        : (columnTasks[index + 2]?.id ?? null);
+      onTaskReorder?.(task, { status: task.status, beforeId });
+      setPendingFocusId(task.id);
+      setAnnouncement(`${title} moved ${direction === -1 ? 'up' : 'down'} in ${columns[columnIndex].title}, position ${nextIndex + 1} of ${columnTasks.length}.`);
+    }
+  };
 
   const toggleColumnCollapsed = (status) => {
     setCollapsedColumns((current) => {
@@ -344,7 +446,9 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, o
   };
 
   return (
-    <section className="kanban-board" data-testid="kanban-board" aria-label="Kanban board" style={boardStyle}>
+    <section className="kanban-board" ref={boardRef} data-testid="kanban-board" aria-label="Kanban board" style={boardStyle}>
+      <span id="board-keyboard-help" className="sr-only">Kanban cards: arrow keys move focus between cards. Hold Control (or Command) and press an arrow key to move the focused card: left and right relocate it to the neighbouring column, up and down reorder it within the column. Enter or Space opens the task.</span>
+      <span className="sr-only" role="status" aria-live="polite" data-testid="board-announcer">{announcement}</span>
       {columns.map((column) => {
         const isCollapsed = collapsedColumns.has(column.status);
         const columnTasks = sortColumnTasks(tasks.filter((task) => task.status === column.status));
@@ -368,6 +472,8 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, o
               onTaskOpen={onTaskOpen}
               onViewProfile={onViewProfile}
               justMoved={landedTaskId === task.id}
+              keyboardHelpId="board-keyboard-help"
+              onCardKeyDown={(event) => handleCardKeyDown(event, task, index, columnTasks)}
               onPointerDragStart={(event) => handlePointerDragStart(event, task)}
               onPointerDragMove={handlePointerDragMove}
               onPointerDragEnd={handlePointerDragEnd}

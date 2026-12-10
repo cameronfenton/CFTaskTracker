@@ -10,7 +10,7 @@ const assigneeLabel = (task) => {
   return task.assignee ? String(task.assignee) : '';
 };
 
-export default function TaskCard({ task, justMoved = false, onTaskUpdate, onTaskDelete, onTaskOpen, onViewProfile, onPointerDragStart, onPointerDragMove, onPointerDragEnd, onPointerDragCancel }) {
+export default function TaskCard({ task, justMoved = false, keyboardHelpId = null, onCardKeyDown = null, onTaskUpdate, onTaskDelete, onTaskOpen, onViewProfile, onPointerDragStart, onPointerDragMove, onPointerDragEnd, onPointerDragCancel }) {
   const priority = task.priority || 'Medium';
   const issueType = task.issueType || 'Task';
   const commentCount = Number(task.commentCount || 0);
@@ -29,6 +29,13 @@ export default function TaskCard({ task, justMoved = false, onTaskUpdate, onTask
       className={justMoved ? 'task-card task-card-landed' : 'task-card'}
       data-testid="task-card"
       data-task-id={task.id}
+      // Focusable so keyboard users can rove the board; the shortcuts (arrow
+      // keys move focus, Ctrl/Cmd+arrows move the card) are handled by the
+      // board and described by keyboardHelpId.
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: the card is the drag-and-drop widget's keyboard target (roving focus + Ctrl/Cmd+arrow movement), which requires it to be focusable.
+      tabIndex={0}
+      aria-describedby={keyboardHelpId || undefined}
+      onKeyDown={onCardKeyDown || undefined}
       onPointerDown={onPointerDragStart}
       onPointerMove={onPointerDragMove}
       onPointerUp={onPointerDragEnd}

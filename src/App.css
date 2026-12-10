@@ -348,6 +348,8 @@ h1 { margin-bottom: 8px; font: 800 clamp(27px, 3vw, 35px)/1.2 'Manrope', sans-se
 .task-card { position: relative; padding: 13px; border: 1px solid #e9ebf1; border-radius: 11px; background: var(--surface); box-shadow: 0 3px 10px rgba(33, 44, 71, .035); transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; cursor: grab; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .task-card.is-dragging { opacity: .4; cursor: grabbing; border-style: dashed; background: transparent; box-shadow: none; }
 .task-card.is-dragging:hover { transform: none; }
+/* Focus ring for keyboard roving (matches the global focus-visible style). */
+.task-card:focus-visible { outline: 3px solid #8d87f4; outline-offset: 2px; }
 /* Floating clone that follows the pointer during a drag. */
 .drag-ghost { position: fixed; z-index: 1200; margin: 0; list-style: none; pointer-events: none; cursor: grabbing; opacity: .95; box-shadow: 0 18px 38px rgba(23, 32, 54, .28); will-change: transform; }
 .theme-dark .drag-ghost { box-shadow: 0 18px 38px rgba(0, 0, 0, .55); }
