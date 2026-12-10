@@ -40,6 +40,8 @@ yarn-error.log*
 Thumbs.db
 
 # Private workstation instructions and obsolete root-level copies.
+/.vscode/
+/CLAUDE.md
 /.clinerules
 /AGENTS.md
 /skills.md

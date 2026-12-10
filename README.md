@@ -3,12 +3,10 @@
 An open-source project and task tracker: a responsive Kanban board with sprints and burndown charts, workspaces with teams and invitations, comments, attachments, and a Rust + PostgreSQL API. GPL-3.0-licensed, non-monetized, no telemetry.
 
 ![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
-![CI](https://github.com/OWNER/CFTaskTracker/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/cameronfenton/CFTaskTracker/actions/workflows/ci.yml/badge.svg)
 ![Rust](https://img.shields.io/badge/rust-stable-orange.svg)
 ![React](https://img.shields.io/badge/react-19-61dafb.svg)
 ![PostgreSQL](https://img.shields.io/badge/postgresql-18-336791.svg)
-
-> Badge URLs use the `OWNER` placeholder until the repository is published — replace it (or drop the CI badge) when creating the public repo.
 
 ## Screenshots
 
@@ -87,6 +85,37 @@ Wait for the `postgres` service to report `healthy` in `docker compose ps`. The 
 
 To stop the app, press `Ctrl+C` in the `npm run dev` terminal. To stop PostgreSQL while keeping its data, run `docker compose stop postgres`.
 
+### Add sample data (optional)
+
+The app starts empty. If you want something on the board to look at, register an account and add data through the API — registration creates a default workspace, a "General" team, and a "My Tasks" project automatically. The examples below use placeholder data; swap in your own values. Passwords must be 12–128 characters.
+
+```bash
+# 1. Register (the response includes your user and active workspace id)
+curl -s -c cookies.txt -X POST http://localhost:5002/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Demo User","email":"you@example.com","password":"change-me-12345"}'
+
+# 2. (Optional) Create another project
+curl -s -b cookies.txt -X POST http://localhost:5002/api/projects \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Website refresh","description":"Launch-page improvements"}'
+
+# 3. Create a sprint (dates are YYYY-MM-DD)
+curl -s -b cookies.txt -X POST http://localhost:5002/api/sprints \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Sprint 1","goal":"Ship the first iteration","startsOn":"2026-01-05","endsOn":"2026-01-16"}'
+
+# 4. Add tasks. Statuses: Backlog, Waiting for Development, In Progress,
+#    On Hold, Done Complete, Done Cancelled.
+#    Priorities: Lowest, Low, Medium, High, Highest, Urgent.
+#    Add "sprintId": <id from step 3> to assign a task to the sprint.
+curl -s -b cookies.txt -X POST http://localhost:5002/api/tasks \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Draft the wireframes","description":"Lo-fi sketches for the new launch page","status":"Backlog","priority":"High"}'
+```
+
+Sign in at the frontend with the email and password from step 1. When you're done exploring, `docker compose stop postgres` keeps the data for later; deleting the Docker volume (`docker compose down -v`) starts you fresh.
+
 ### Import an existing SQLite database
 
 If you need to carry forward `database_dev.sqlite`, start PostgreSQL and run this once before creating application data in PostgreSQL:
@@ -135,7 +164,7 @@ The repository is not published yet: creating the public GitHub repo, pushing, a
 
 ## Feedback
 
-Use the in-app **Request a feature** and **Report a bug** links. Set `VITE_GITHUB_REPOSITORY_URL` to the public repository URL when building for publication; its current fallback uses the placeholder `OWNER`. GitHub issue templates are in `.github/ISSUE_TEMPLATE/`.
+Use the in-app **Request a feature** and **Report a bug** links. They point at `VITE_GITHUB_REPOSITORY_URL` when set, and default to `https://github.com/cameronfenton/CFTaskTracker`. GitHub issue templates are in `.github/ISSUE_TEMPLATE/`.
 
 ## Documentation
 

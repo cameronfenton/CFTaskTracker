@@ -16,7 +16,7 @@ import { friendlyFetchError } from './requestError';
 // so the API base stays relative and the app works from any origin — including
 // http://<tailscale-ip>:3001 — without CORS. Set VITE_API_BASE to override.
 const API_BASE = import.meta.env.VITE_API_BASE || (import.meta.env.PROD ? window.location.origin : '');
-const GITHUB_REPOSITORY_URL = (import.meta.env.VITE_GITHUB_REPOSITORY_URL || 'https://github.com/OWNER/CFTaskTracker').replace(/\/+$/, '');
+const GITHUB_REPOSITORY_URL = (import.meta.env.VITE_GITHUB_REPOSITORY_URL || 'https://github.com/cameronfenton/CFTaskTracker').replace(/\/+$/, '');
 const featureRequestUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=feature_request.md`;
 const bugReportUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=bug_report.md`;
 const priorities = ['Lowest', 'Low', 'Medium', 'High', 'Highest', 'Urgent'];

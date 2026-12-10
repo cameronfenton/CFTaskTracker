@@ -359,11 +359,11 @@ mod tests {
     fn mention_tokens_extracts_deduped_lowercase_tokens() {
         use super::mention_tokens;
         assert_eq!(
-            mention_tokens("hey @Cameron and @cameron! see @ana-louis. cc @bob"),
+            mention_tokens("hey @alice and @ALICE! see @bob-smith. cc @carol"),
             vec![
-                "cameron".to_owned(),
-                "ana-louis".to_owned(),
-                "bob".to_owned()
+                "alice".to_owned(),
+                "bob-smith".to_owned(),
+                "carol".to_owned()
             ]
         );
         assert_eq!(mention_tokens("no mentions here"), Vec::<String>::new());
