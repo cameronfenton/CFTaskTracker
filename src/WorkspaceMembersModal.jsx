@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Avatar from './Avatar';
 import ModalBackdrop from './ModalBackdrop';
 
 const getDescendantIds = (teamId, teams) => {
@@ -56,7 +57,9 @@ function TeamNode({ team, teams, members, isAdmin, onAddMember, onRemoveMember, 
 
         {team.members.length > 0 && <div className="org-team-members">
           {team.members.map((member) => <div className="org-member-row" key={member.id}>
-            <span className="member-avatar">{member.name.slice(0, 1).toUpperCase()}</span>
+            {/* Org-chart members carry no avatarUrl (only /members does), so this
+                renders the initials fallback. */}
+            <Avatar name={member.name} className="member-avatar" />
             <span className="member-identity"><strong>{member.name}</strong><small>{member.email}</small></span>
             {isAdmin ? <select aria-label={`${member.name} team role`} value={member.role} onChange={(event) => onAddMember(team.id, member.id, event.target.value)}><option value="member">Member</option><option value="lead">Team lead</option></select> : <span className="member-role">{member.role === 'lead' ? 'Team lead' : 'Member'}</span>}
             {isAdmin && <button className="member-remove" type="button" onClick={() => onRemoveMember(team.id, member)}>Remove</button>}
@@ -189,7 +192,7 @@ export default function WorkspaceMembersModal({ workspace, apiRequest, onClose }
           <div className="workspace-tab-intro"><div><h3 className="workspace-section-title">Workspace members</h3><p>Manage access, roles, and pending team invitations.</p></div>{isAdmin && <button className="button button-primary" type="button" onClick={() => document.getElementById('invite-email')?.focus()}>Invite person</button>}</div>
           <div className="member-list">
             {members.map((member) => <div className="member-row" key={member.id}>
-              <span className="member-avatar">{member.name.slice(0, 1).toUpperCase()}</span>
+              <Avatar name={member.name} src={member.avatarUrl || null} className="member-avatar" />
               <span className="member-identity"><strong>{member.name}</strong><small>{member.email}</small></span>
               {isAdmin && member.role !== 'owner' ? <select aria-label={`${member.name} workspace role`} value={member.role} onChange={(event) => changeMemberRole(member, event.target.value)} disabled={busy || (workspace.role === 'admin' && member.role === 'admin')}><option value="member">Member</option><option value="admin">Admin</option></select> : <span className="member-role">{member.role}</span>}
               {isAdmin && member.role !== 'owner' && <button className="member-remove member-remove-danger" type="button" disabled={busy || (workspace.role === 'admin' && member.role === 'admin')} onClick={() => removeMember(member)}>Remove</button>}

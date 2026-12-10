@@ -1,3 +1,5 @@
+import Avatar from './Avatar';
+
 const statuses = ['Backlog', 'Waiting for Development', 'In Progress', 'On Hold', 'Done Complete', 'Done Cancelled'];
 const priorityClass = (priority) => String(priority || 'medium').toLowerCase().replace(/\s+/g, '-');
 const issueTypeClass = (issueType) => String(issueType || 'task').toLowerCase().replace(/\s+/g, '-');
@@ -56,7 +58,7 @@ export default function TaskCard({ task, justMoved = false, onTaskUpdate, onTask
           <span className="subtask-rollup-text" data-testid="task-subtask-rollup-text">{subtaskDoneCount}/{subtaskCount} subtasks</span>
         </div>
       )}
-      <div className="task-card-footer"><span className="task-date"><span aria-hidden="true">◷</span> {dueLabel}</span>{assignee && <span className="task-assignee" data-testid="task-card-assignee" title={assignee}>{assignee.slice(0, 1).toUpperCase()}</span>}</div>
+      <div className="task-card-footer"><span className="task-date"><span aria-hidden="true">◷</span> {dueLabel}</span>{assignee && <Avatar name={assignee} src={task.assigneeAvatarUrl || null} className="task-assignee" testId="task-card-assignee" />}</div>
       <label className="task-status-label"><span className="sr-only">Move task to status</span><select className="task-status-dropdown" aria-label={`Move ${task.title || 'task'} to status`} value={task.status || 'Backlog'} onChange={(event) => onTaskUpdate?.({ ...task, status: event.target.value })}>{statuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
     </li>
   );

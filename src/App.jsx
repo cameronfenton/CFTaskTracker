@@ -6,7 +6,9 @@ import TaskForm from './TaskForm';
 import TaskDetailsModal from './TaskDetailsModal';
 import SprintModal from './SprintModal';
 import WorkspaceMembersModal from './WorkspaceMembersModal';
+import ProfileModal from './ProfileModal';
 import ModalBackdrop from './ModalBackdrop';
+import Avatar from './Avatar';
 import { friendlyFetchError } from './requestError';
 
 // In development the Vite dev server proxies /api to the backend (vite.config.mjs),
@@ -66,6 +68,10 @@ export default function App() {
   const [showForm, setShowForm] = useState(false);
   const [openTask, setOpenTask] = useState(null);
   const [showTeam, setShowTeam] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
+  // Bumped whenever the profile changes so the header chip's avatar <img>
+  // refetches: the avatar URL itself never changes and the server caches it.
+  const [avatarNonce, setAvatarNonce] = useState(0);
   const [showWorkspaceForm, setShowWorkspaceForm] = useState(false);
   const [workspaceName, setWorkspaceName] = useState('');
   const [workspaceError, setWorkspaceError] = useState('');
@@ -106,6 +112,15 @@ export default function App() {
     setWorkspaceId(selected?.id || null);
     setAuthStatus('signedIn');
     if (window.location.search) window.history.replaceState({}, '', window.location.pathname);
+  }, []);
+
+  // Profile-modal saves (name / bio / links / avatar) feed back into the
+  // header chip; the nonce busts the avatar image cache (?v= query).
+  const applyProfileUpdate = useCallback((profile) => {
+    setUser((current) => (current
+      ? { ...current, name: profile.name, avatarUrl: profile.avatarUrl || null }
+      : current));
+    setAvatarNonce((current) => current + 1);
   }, []);
 
   useEffect(() => {
@@ -469,7 +484,7 @@ export default function App() {
               </ul>
             </div>
           </details>
-          <span className="user-chip" title={user.email}><span className="user-avatar">{user.name.slice(0, 1).toUpperCase()}</span><span className="user-name">{user.name}</span></span>
+          <button type="button" className="user-chip" data-testid="user-chip" title={user.email} aria-label={`Edit profile for ${user.name}`} onClick={() => setShowProfile(true)}><Avatar name={user.name} src={user.avatarUrl ? `${user.avatarUrl}?v=${avatarNonce}` : null} className="user-avatar" /><span className="user-name">{user.name}</span></button>
           <button type="button" className="button button-quiet sign-out-button" title="Sign out" aria-label="Sign out" onClick={signOut}>Sign out</button>
           <button type="button" className="button button-primary" data-testid="add-task-button" onClick={() => setShowForm(true)}><span aria-hidden="true">＋</span> Add Task</button>
         </div>
@@ -507,6 +522,7 @@ export default function App() {
       {openTask && <ModalBackdrop onClose={() => setOpenTask(null)}><TaskDetailsModal task={openTask.task} focusComment={openTask.focusComment} members={members} sprints={sprints} onTaskUpdate={updateTask} workspaceId={workspaceId} apiRequest={apiFetch} apiBase={API_BASE} currentUserId={user?.id} canManageWorkspace={activeWorkspace?.role === 'owner' || activeWorkspace?.role === 'admin'} onClose={() => setOpenTask(null)} /></ModalBackdrop>}
       {showSprints && <ModalBackdrop onClose={() => setShowSprints(false)}><SprintModal sprints={sprints} workspaceId={workspaceId} apiRequest={apiFetch} onSprintsChanged={loadSprints} onClose={() => setShowSprints(false)} /></ModalBackdrop>}
       {showTeam && activeWorkspace && <WorkspaceMembersModal workspace={activeWorkspace} apiRequest={apiFetch} onClose={() => setShowTeam(false)} />}
+      {showProfile && <ModalBackdrop onClose={() => setShowProfile(false)}><ProfileModal user={user} apiRequest={apiFetch} onProfileSaved={applyProfileUpdate} onClose={() => setShowProfile(false)} /></ModalBackdrop>}
       {showWorkspaceForm && <ModalBackdrop onClose={() => setShowWorkspaceForm(false)}><form className="task-form-modal workspace-create-modal" onSubmit={createWorkspace}><h2>Create a workspace</h2><label>Workspace name<input required minLength="2" maxLength="80" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Studio North" /></label>{workspaceError && <p role="alert">{workspaceError}</p>}<button type="submit">Create workspace</button><button type="button" onClick={() => setShowWorkspaceForm(false)}>Cancel</button></form></ModalBackdrop>}
       {showProjectForm && <ModalBackdrop onClose={() => setShowProjectForm(false)}><form className="task-form-modal workspace-create-modal" data-testid="project-form-modal" onSubmit={submitProjectForm}><h2>{projectFormId ? 'Edit project' : 'Create a project'}</h2><label>Project name<input data-testid="project-name-input" required minLength="2" maxLength="80" value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Studio North" /></label><label>Description<input maxLength="2000" value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} placeholder="What is this project about?" /></label>{projectError && <p role="alert">{projectError}</p>}<button type="submit" data-testid="project-submit-button">{projectFormId ? 'Save project' : 'Create project'}</button><button type="button" onClick={() => setShowProjectForm(false)}>Cancel</button></form></ModalBackdrop>}
       {toast && <div className={`toast toast-${toast.type}`} data-testid="toast" role="status" aria-live="polite">{toast.message}</div>}

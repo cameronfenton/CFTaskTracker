@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Avatar from './Avatar';
 import { friendlyFetchError } from './requestError';
 
 // Mirrors KanbanBoard's columns and TaskForm's option lists — the hub edits the
@@ -390,6 +391,7 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
         <ul className="comment-list" data-testid="task-comment-list">
           {comments.length ? comments.map((comment) => (
             <li key={comment.id} data-testid="task-comment">
+              <Avatar name={comment.authorName} src={comment.authorAvatarUrl || null} className="comment-avatar" />
               <span className="comment-author">{comment.authorName}</span>
               <span className="comment-meta">{formatTimestamp(comment.createdAt)}</span>
               <p>{comment.body}</p>
@@ -406,6 +408,7 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
         <ul className="activity-list" data-testid="task-activity-list">
           {activity.length ? activity.map((entry) => (
             <li key={entry.id} className="activity-entry">
+              <Avatar name={entry.actorName || 'Someone'} src={entry.actorAvatarUrl || null} className="activity-avatar" />
               <strong>{entry.actorName || 'Someone'}</strong>
               <span>{activitySentence(entry)}</span>
               {entry.detail ? <span className="activity-detail">{entry.detail}</span> : null}

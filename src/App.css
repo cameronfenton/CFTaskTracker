@@ -131,9 +131,16 @@
 .app-shell.theme-dark .notification-summary { color: var(--body-muted); }
 .app-shell.theme-dark .notification-list li.is-read .notification-summary { color: var(--muted); }
 .auth-loading { color: var(--muted); font-size: 14px; }
-.user-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 150px; color: var(--muted); font-size: 12px; }
+/* The chip is a button (opens the profile modal), so it needs a full reset:
+   buttons do not inherit font, and the default border/background must go. */
+.user-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 150px; padding: 2px 4px; border: none; color: var(--muted); background: none; font-family: inherit; font-size: 12px; cursor: pointer; }
+.user-chip:hover { color: var(--ink); }
 .user-avatar, .member-avatar { display: grid; width: 30px; height: 30px; flex: 0 0 30px; place-items: center; border-radius: 50%; color: #125e60; background: #d6efea; font-size: 12px; font-weight: 800; }
 .theme-dark .user-avatar, .theme-dark .member-avatar { color: #9bf0e6; background: #17454c; }
+/* Uploaded photos fill whatever circle their container defines. pointer-events
+   and drag are off so card avatars never interfere with the board's
+   pointer-drag machinery or start a native image drag. */
+.user-avatar img, .member-avatar img, .task-assignee img, .comment-avatar img, .activity-avatar img, .profile-avatar img { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; pointer-events: none; user-select: none; -webkit-user-drag: none; }
 .user-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Below ~1400px the avatar + email tooltip stands in for the name so the
    header stays on one row. */
@@ -397,11 +404,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .task-details-empty { margin: 0; color: #97a1b5; font-size: 12px; }
 .task-details-error { margin: 12px 0 0; color: #bf4754; font-size: 12px; }
 .comment-list, .activity-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.comment-list li { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcfe; }
+/* Flex so the author avatar sits inline with name + timestamp; the body <p>
+   takes its own wrapped row. */
+.comment-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcfe; }
 .comment-list li.task-details-empty { border: 1px dashed var(--line); background: transparent; }
 .comment-author { color: var(--ink); font-size: 11.5px; font-weight: 700; }
 .comment-meta { margin-left: 7px; color: #97a1b5; font-size: 10.5px; }
-.comment-list p { margin: 5px 0 0; color: #535f77; font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.comment-list .comment-meta { margin-left: 0; }
+.comment-list p { flex-basis: 100%; margin: 5px 0 0; color: #535f77; font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.comment-avatar, .activity-avatar { display: grid; width: 22px; height: 22px; flex: 0 0 22px; place-items: center; border-radius: 50%; color: #125e60; background: #d6efea; font-size: 9px; font-weight: 800; }
+.activity-avatar { align-self: center; }
+.theme-dark .comment-avatar, .theme-dark .activity-avatar { color: #9bf0e6; background: #17454c; }
 .activity-list li { display: flex; flex-wrap: wrap; gap: 5px; align-items: baseline; color: var(--body-muted); font-size: 11.5px; line-height: 1.5; }
 .activity-entry strong { color: var(--ink); }
 .activity-detail { flex-basis: 100%; color: #7b86a0; overflow-wrap: anywhere; }
@@ -515,6 +528,46 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .app-shell.theme-dark .burndown-dot-ideal { fill: #8fa8b3; }
 .app-shell.theme-dark .burndown-tooltip { box-shadow: 0 8px 20px rgba(0, 0, 0, .3); }
 
+/* Profile modal: avatar upload, bio, and social links. Link-row selects keep
+   background-color (never the background shorthand) so the end-of-file
+   chevron rule still wins its background-image/padding-right. */
+.profile-modal { width: min(100%, 480px); max-height: min(760px, 90vh); overflow-y: auto; padding: 22px; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); background: var(--surface); box-shadow: 0 24px 70px #15203b30; }
+.profile-modal-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.profile-modal-header .eyebrow { margin-bottom: 5px; }
+.profile-modal-header h2 { margin: 0; font: 800 20px 'Manrope', sans-serif; }
+.profile-loading { margin: 16px 0 0; color: var(--muted); font-size: 12px; }
+.profile-avatar-row { display: flex; align-items: center; gap: 14px; margin-top: 16px; }
+.profile-avatar { display: grid; width: 72px; height: 72px; flex: 0 0 72px; place-items: center; overflow: hidden; border-radius: 50%; color: #125e60; background: #d6efea; font-size: 26px; font-weight: 800; }
+.profile-avatar-actions { display: grid; gap: 7px; min-width: 0; }
+.profile-avatar-buttons { display: flex; flex-wrap: wrap; gap: 7px; }
+.profile-avatar-remove { color: #bd5360; }
+.profile-hint { color: var(--muted); font-size: 11px; }
+.profile-form { display: grid; gap: 13px; margin-top: 16px; }
+.profile-field { display: grid; gap: 5px; color: #7b86a0; font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.profile-field input, .profile-field textarea { width: 100%; min-height: 38px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background-color: #fbfcfe; font-family: inherit; font-size: 12.5px; font-weight: 500; letter-spacing: normal; text-transform: none; }
+.profile-field textarea { min-height: 76px; line-height: 1.55; resize: vertical; }
+.profile-field-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.profile-bio-count { justify-self: end; color: #97a1b5; font-size: 10.5px; font-weight: 600; letter-spacing: normal; text-transform: none; }
+.profile-links { display: grid; gap: 7px; }
+.profile-link-row { display: grid; grid-template-columns: 128px minmax(0, 1fr) 30px; gap: 7px; align-items: center; }
+.profile-link-row select { min-width: 0; height: 36px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background-color: var(--input-surface); font-size: 11.5px; }
+.profile-link-row input { min-width: 0; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background-color: #fbfcfe; font-size: 12px; }
+.profile-link-remove { width: 30px; height: 30px; border: none; border-radius: 7px; color: #a0a7b5; background: transparent; font-size: 17px; line-height: 1; cursor: pointer; }
+.profile-link-remove:hover { color: #c64f5b; background: #fff0f1; }
+.profile-links-empty { margin: 0; color: #97a1b5; font-size: 11.5px; }
+.profile-link-add { justify-self: start; }
+.profile-error { margin: 2px 0 0; color: #bf4754; font-size: 12px; }
+.profile-modal-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--line); }
+.profile-saved { margin-right: auto; color: #2f855a; font-size: 11.5px; font-weight: 700; }
+.app-shell.theme-dark .profile-modal { border-color: var(--line); background: var(--surface); box-shadow: 0 24px 70px rgba(0, 0, 0, .35); }
+.app-shell.theme-dark .profile-modal-header { border-color: var(--line); }
+.app-shell.theme-dark .profile-avatar { color: #9bf0e6; background: #17454c; }
+.app-shell.theme-dark .profile-field input, .app-shell.theme-dark .profile-field textarea { color: var(--ink); border-color: var(--line); background-color: var(--input-surface); }
+.app-shell.theme-dark .profile-link-row input { color: var(--ink); border-color: var(--line); background-color: var(--input-surface); }
+.app-shell.theme-dark .profile-link-remove:hover { color: #ff9aa2; background: rgba(244, 63, 94, .12); }
+.app-shell.theme-dark .profile-modal-footer { border-color: var(--line); }
+.app-shell.theme-dark .profile-saved { color: #7bdca4; }
+
 @media (max-width: 1100px) {
   .board-toolbar { flex-wrap: wrap; }
   .priority-filters { order: 3; flex-basis: 100%; flex-wrap: wrap; }
@@ -534,7 +587,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .workspace-select-wrap { flex: 1; min-width: 80px; }
   .workspace-select-wrap select { width: 100%; height: 38px; padding: 0 8px; font-size: 11px; }
   .team-button { min-width: 48px; padding: 0 8px; font-size: 11px; }
-  .user-chip { display: none; }
+  /* The chip stays reachable on mobile as an avatar-only button (the name is
+     already hidden below 1400px) so the profile modal is never out of reach. */
+  .user-chip { max-width: 32px; padding: 0; }
   .sign-out-button { width: 36px; min-width: 36px; padding: 0; overflow: hidden; font-size: 0; }
   .sign-out-button::after { content: '↪'; font-size: 19px; }
   .header-actions .button-primary { padding: 0 9px; }
@@ -554,6 +609,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .task-card h3 { font-size: 14px; }
   .task-description { font-size: 12px; }
   .workspace-modal { padding: 19px; }
+  .profile-modal { padding: 17px; }
+  .profile-link-row { grid-template-columns: minmax(0, 1fr) 30px; }
+  .profile-link-row select { grid-column: 1 / -1; }
   .feedback-footer { gap: 12px; margin-top: 26px; }
   .invite-form { grid-template-columns: minmax(0, 1fr) minmax(105px, .6fr); }
   .invite-form .button { grid-column: 1 / -1; }
