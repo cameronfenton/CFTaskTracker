@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Avatar from './Avatar';
+import AttachmentLightbox from './AttachmentLightbox';
 import renderCommentBody, { mentionCandidates } from './CommentMarkup';
 import { friendlyFetchError } from './requestError';
 
@@ -24,6 +25,17 @@ const formatBytes = (bytes) => {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
   return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+};
+// Images get a thumbnail grid + lightbox; every other file stays a plain list
+// row. The stored content type wins; the filename extension is the fallback
+// for rows uploaded before the column existed. SVGs are safe here: rendered
+// through <img>, scripts inside them never execute.
+const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif', 'ico'];
+const isImageAttachment = (attachment) => {
+  const contentType = String(attachment.contentType || '').toLowerCase();
+  if (contentType.startsWith('image/')) return true;
+  const extension = String(attachment.originalFilename || '').split('.').pop()?.toLowerCase() || '';
+  return IMAGE_EXTENSIONS.includes(extension);
 };
 const activitySentence = (entry) => {
   if (entry.action === 'created') return 'created this task';
@@ -85,6 +97,12 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
   const [submittingSubtask, setSubmittingSubtask] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const attachmentInput = useRef(null);
+  // Attachment lightbox + drag-and-drop upload state.
+  const [previews, setPreviews] = useState({});
+  const [lightboxIndex, setLightboxIndex] = useState(null);
+  const [dragActive, setDragActive] = useState(false);
+  const dragDepth = useRef(0);
+  const previewsRef = useRef({});
   const commentsSectionRef = useRef(null);
   const commentInputRef = useRef(null);
   const [error, setError] = useState('');
@@ -108,6 +126,72 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
   }, [apiRequest, task.id, workspaceId]);
 
   useEffect(() => { loadDiscussion(); }, [loadDiscussion]);
+
+  const imageAttachments = useMemo(() => attachments.filter(isImageAttachment), [attachments]);
+  const fileAttachments = useMemo(() => attachments.filter((attachment) => !isImageAttachment(attachment)), [attachments]);
+  // Signature so the blob effect only re-fetches when the image set actually
+  // changes — posting a comment reloads `attachments` with identical content.
+  const previewSignature = imageAttachments.map((attachment) => `${attachment.id}:${attachment.sizeBytes}`).join('|');
+  const imageAttachmentsRef = useRef(imageAttachments);
+  imageAttachmentsRef.current = imageAttachments;
+
+  // The download endpoint requires the session cookie AND the X-Workspace-ID
+  // header, so a plain <img src> cannot render attachments — fetch each image
+  // as a blob and point the tiles/lightbox at object URLs instead.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: previewSignature is an intentional trigger — the effect re-runs only when the image set changes; the body reads the list through a ref so unrelated reloads never re-fetch blobs
+  useEffect(() => {
+    const wanted = imageAttachmentsRef.current;
+    let cancelled = false;
+    const created = {};
+    const load = async () => {
+      for (const attachment of wanted) {
+        try {
+          const response = await fetch(`${apiBase}/api/tasks/${task.id}/attachments/${attachment.id}/download`, {
+            credentials: 'include',
+            headers: { 'X-Workspace-ID': String(workspaceId) },
+          });
+          if (!response.ok) continue;
+          const blob = await response.blob();
+          created[attachment.id] = URL.createObjectURL(blob);
+        } catch {
+          // Blob unavailable — the tile keeps its placeholder; the file itself
+          // is still downloadable from the server.
+        }
+      }
+      if (cancelled) {
+        for (const url of Object.values(created)) URL.revokeObjectURL(url);
+        return;
+      }
+      const previous = previewsRef.current;
+      previewsRef.current = created;
+      for (const url of Object.values(previous)) URL.revokeObjectURL(url);
+      setPreviews(created);
+    };
+    load();
+    return () => { cancelled = true; };
+  }, [previewSignature, apiBase, task.id, workspaceId]);
+
+  // Release every blob URL when the hub unmounts.
+  useEffect(() => () => {
+    for (const url of Object.values(previewsRef.current)) URL.revokeObjectURL(url);
+    previewsRef.current = {};
+  }, []);
+
+  // Lightbox items: images whose blob has loaded, in grid order.
+  const lightboxItems = useMemo(
+    () => imageAttachments
+      .filter((attachment) => Boolean(previews[attachment.id]))
+      .map((attachment) => ({ attachment, url: previews[attachment.id] })),
+    [imageAttachments, previews],
+  );
+
+  // Keep the open lightbox in range when the image set shrinks (deletes).
+  useEffect(() => {
+    if (lightboxIndex === null) return;
+    if (lightboxIndex >= lightboxItems.length) {
+      setLightboxIndex(lightboxItems.length ? lightboxItems.length - 1 : null);
+    }
+  }, [lightboxIndex, lightboxItems.length]);
 
   // 💬 quick-comment shortcut (U2): scroll the Comments section into view and
   // focus the textarea. preventScroll keeps the focus itself from jumping —
@@ -316,32 +400,63 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
     }
   };
 
+  // Sequential so a large drop does not stampede the request body limits; one
+  // failing file does not block the rest — the last error surfaces once.
+  const uploadFiles = async (fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    setUploadingAttachment(true);
+    let lastError = '';
+    for (const file of files) {
+      try {
+        // No Content-Type header: fetch sets the multipart boundary itself.
+        const formData = new FormData();
+        formData.append('file', file);
+        await apiRequest(`/api/tasks/${task.id}/attachments`, {
+          method: 'POST',
+          workspaceId,
+          body: formData,
+        });
+      } catch (uploadError) {
+        lastError = uploadError.message;
+      }
+    }
+    setUploadingAttachment(false);
+    setError(lastError);
+    await loadDiscussion();
+  };
+
   const submitAttachment = async (event) => {
     event.preventDefault();
     const input = attachmentInput.current;
-    const file = input?.files?.[0];
-    if (!file) {
+    const files = input?.files;
+    if (!files?.length) {
       setError('Choose a file to attach.');
       return;
     }
-    setUploadingAttachment(true);
-    try {
-      // No Content-Type header: fetch sets the multipart boundary itself.
-      const formData = new FormData();
-      formData.append('file', file);
-      await apiRequest(`/api/tasks/${task.id}/attachments`, {
-        method: 'POST',
-        workspaceId,
-        body: formData,
-      });
-      input.value = '';
-      setError('');
-      await loadDiscussion();
-    } catch (uploadError) {
-      setError(uploadError.message);
-    } finally {
-      setUploadingAttachment(false);
-    }
+    await uploadFiles(files);
+    if (input) input.value = '';
+  };
+
+  // Drag-and-drop upload zone: a depth counter keeps the highlight stable while
+  // the pointer crosses child elements (dragenter/dragleave fire per child).
+  const handleDragEnter = (event) => {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDragActive(true);
+  };
+
+  const handleDragLeave = () => {
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragActive(false);
+  };
+
+  const handleDrop = (event) => {
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDragActive(false);
+    uploadFiles(event.dataTransfer?.files);
   };
 
   const downloadAttachment = async (attachment) => {
@@ -386,8 +501,12 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
     }
   };
 
+  const lightboxCurrent = lightboxIndex !== null ? lightboxItems[lightboxIndex] : null;
+
   return (
-    <div className="task-details-modal task-hub" data-testid="task-details-modal" role="dialog" aria-label={`Task hub for ${fields.title || task.title || 'task'}`}>
+    // preventDefault on dragover/drop stops the browser from navigating away
+    // when a file is dropped somewhere outside the upload zone.
+    <div className="task-details-modal task-hub" data-testid="task-details-modal" role="dialog" aria-label={`Task hub for ${fields.title || task.title || 'task'}`} onDragOver={(event) => event.preventDefault()} onDrop={(event) => event.preventDefault()}>
       <div className="task-details-header">
         <div className="task-details-badges">
           <span className={`issue-badge issue-${issueTypeClass(fields.issueType)}`}>{fields.issueType || 'Task'}</span>
@@ -458,21 +577,63 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
       </section>
       <section className="task-details-section">
         <h3>Attachments</h3>
-        <ul className="attachment-list" data-testid="task-attachment-list">
-          {attachments.length ? attachments.map((attachment) => (
-            <li key={attachment.id} className="attachment-item" data-testid="task-attachment-item">
-              <button type="button" className="attachment-name" data-testid={`task-attachment-download-${attachment.id}`} onClick={() => downloadAttachment(attachment)}>{attachment.originalFilename}</button>
-              <span className="comment-meta">{formatBytes(attachment.sizeBytes)} · {attachment.uploaderName} · {formatTimestamp(attachment.createdAt)}</span>
-              {attachment.uploaderId === currentUserId || canManageWorkspace ? (
-                <button type="button" className="icon-button attachment-delete" aria-label={`Delete attachment ${attachment.originalFilename}`} data-testid={`task-attachment-delete-${attachment.id}`} onClick={() => deleteAttachment(attachment)}>×</button>
-              ) : null}
-            </li>
-          )) : <li className="task-details-empty">No attachments yet.</li>}
-        </ul>
-        <form className="attachment-form" data-testid="task-attachment-form" onSubmit={submitAttachment}>
-          <input ref={attachmentInput} type="file" data-testid="task-attachment-input" aria-label="Attachment file" />
-          <button type="submit" data-testid="task-attachment-submit" disabled={uploadingAttachment}>{uploadingAttachment ? 'Uploading…' : 'Attach file'}</button>
-        </form>
+        {!imageAttachments.length && !fileAttachments.length ? (
+          <ul className="attachment-list" data-testid="task-attachment-list">
+            <li className="task-details-empty">No attachments yet.</li>
+          </ul>
+        ) : (
+          <>
+            {imageAttachments.length > 0 && (
+              <div className="attachment-preview-grid" data-testid="attachment-preview-grid">
+                {imageAttachments.map((attachment) => {
+                  const url = previews[attachment.id];
+                  return (
+                    <button
+                      key={attachment.id}
+                      type="button"
+                      className="attachment-preview-tile"
+                      data-testid={`attachment-preview-${attachment.id}`}
+                      aria-label={`Preview ${attachment.originalFilename}`}
+                      disabled={!url}
+                      onClick={() => setLightboxIndex(lightboxItems.findIndex((item) => item.attachment.id === attachment.id))}
+                    >
+                      {url ? <img src={url} alt="" /> : <span className="attachment-preview-loading">Loading…</span>}
+                      <span className="attachment-preview-caption">{attachment.originalFilename}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {fileAttachments.length > 0 && (
+              <ul className="attachment-list" data-testid="task-attachment-list">
+                {fileAttachments.map((attachment) => (
+                  <li key={attachment.id} className="attachment-item" data-testid="task-attachment-item">
+                    <button type="button" className="attachment-name" data-testid={`task-attachment-download-${attachment.id}`} onClick={() => downloadAttachment(attachment)}>{attachment.originalFilename}</button>
+                    <span className="comment-meta">{formatBytes(attachment.sizeBytes)} · {attachment.uploaderName} · {formatTimestamp(attachment.createdAt)}</span>
+                    {attachment.uploaderId === currentUserId || canManageWorkspace ? (
+                      <button type="button" className="icon-button attachment-delete" aria-label={`Delete attachment ${attachment.originalFilename}`} data-testid={`task-attachment-delete-${attachment.id}`} onClick={() => deleteAttachment(attachment)}>×</button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop is a pointer convenience; the file input + Attach button right inside the zone provide the keyboard-accessible path */}
+        <div
+          className={`attachment-dropzone${dragActive ? ' is-dragging' : ''}`}
+          data-testid="attachment-dropzone"
+          onDragEnter={handleDragEnter}
+          onDragOver={(event) => event.preventDefault()}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          <form className="attachment-form" data-testid="task-attachment-form" onSubmit={submitAttachment}>
+            <input ref={attachmentInput} type="file" multiple data-testid="task-attachment-input" aria-label="Attachment file" />
+            <button type="submit" data-testid="task-attachment-submit" disabled={uploadingAttachment}>{uploadingAttachment ? 'Uploading…' : 'Attach file'}</button>
+          </form>
+          <p className="attachment-drop-hint">{dragActive ? 'Drop to upload' : 'or drag & drop files here'}</p>
+        </div>
       </section>
       <section className="task-details-section" ref={commentsSectionRef}>
         <h3>Comments</h3>
@@ -534,6 +695,19 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
         </ul>
       </section>
       {error && <p role="alert" className="task-details-error">{error}</p>}
+      {lightboxCurrent && (
+        <AttachmentLightbox
+          items={lightboxItems}
+          index={lightboxIndex}
+          onIndexChange={setLightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+          onDownload={downloadAttachment}
+          onDelete={deleteAttachment}
+          canDelete={lightboxCurrent.attachment.uploaderId === currentUserId || canManageWorkspace}
+          meta={`${formatBytes(lightboxCurrent.attachment.sizeBytes)} · ${lightboxCurrent.attachment.uploaderName} · ${formatTimestamp(lightboxCurrent.attachment.createdAt)}`}
+          error={error}
+        />
+      )}
     </div>
   );
 };
