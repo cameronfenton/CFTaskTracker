@@ -90,6 +90,30 @@ comm -23 <(ls avatars/ | sort) <(docker exec cftasktracker-postgres-1 psql -U cf
 
 Served avatars are authenticated by session cookie, so `<img>` tags work without a token, and responses carry `Cache-Control: private, max-age=3600`. The URL is stable, so the frontend appends a `?v=<nonce>` query parameter after every upload/replace/remove to bypass that cache.
 
+## Database backups and restores
+
+`scripts/backup-db.sh` writes a gzipped plain-SQL dump of the PostgreSQL database into `backups/` (gitignored) and prunes dumps older than `BACKUP_KEEP_DAYS` (default 14; `0` keeps everything). It verifies the archive with `gzip -t` before reporting success. Schedule it with cron or Task Scheduler — e.g. daily:
+
+```bash
+# crontab -e (or a scheduled task on Windows)
+15 3 * * * cd /path/to/CFTaskTracker && ./scripts/backup-db.sh >> /var/log/cftasktracker-backup.log 2>&1
+```
+
+**Copy the dumps off-host** (rsync, rclone, object storage, or any second machine). A backup on the same disk as the database is not a backup. Back up `ATTACHMENTS_DIR` and `AVATARS_DIR` alongside the database — see the sections above; a database-only restore loses those files.
+
+### Restoring
+
+`scripts/restore-db.sh <dump.sql.gz> [target-database]` restores into the live database by default and refuses to run against it unless `RESTORE_FORCE=1` is set (stop the API first — no writers). The safe way to rehearse a restore, which OPERATIONS requires you to actually do before trusting backups:
+
+```bash
+docker exec cftasktracker-postgres-1 createdb -U cftasktracker cftasktracker_restore_check
+RESTORE_DB=cftasktracker_restore_check ./scripts/restore-db.sh backups/<dump>.sql.gz
+# compare row counts, then:
+docker exec cftasktracker-postgres-1 dropdb -U cftasktracker cftasktracker_restore_check
+```
+
+The restore runs in a single transaction with `ON_ERROR_STOP=1`, so a corrupt dump fails loudly instead of leaving a half-restored database. This backup → scratch-restore → row-count-compare cycle was verified against the dev database on 2026-12-09.
+
 ## Before increasing traffic
 
 - Enable scheduled, off-host PostgreSQL backups (and `ATTACHMENTS_DIR` / `AVATARS_DIR` backups) and verify a restore before storing important data.
