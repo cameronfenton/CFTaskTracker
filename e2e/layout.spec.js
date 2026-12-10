@@ -187,6 +187,7 @@ test('filters tasks by search query and priority', async ({ page }) => {
 test('switches themes and remembers dark mode', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.brand strong')).toHaveText('CFTaskTracker');
+  // Default mode is auto; Playwright emulates a light system preference.
   await expect.poll(() => page.locator('.app-shell').evaluate((element) => getComputedStyle(element).backgroundColor)).toBe('rgb(244, 250, 247)');
   const toggle = page.getByTestId('theme-toggle');
   await toggle.click();
@@ -195,6 +196,15 @@ test('switches themes and remembers dark mode', async ({ page }) => {
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await page.reload();
   await expect(page.locator('.app-shell')).toHaveAttribute('data-theme', 'dark');
+  // Manual dark → light, then back to auto: auto follows the system live.
+  await toggle.click();
+  await expect(page.locator('.app-shell')).toHaveAttribute('data-theme', 'light');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-label', /auto mode/);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('.app-shell')).toHaveAttribute('data-theme', 'dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(page.locator('.app-shell')).toHaveAttribute('data-theme', 'light');
 });
 
 test('moves a task by dragging it from the card body', async ({ page }) => {

@@ -95,9 +95,31 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  // Theme mode: 'auto' follows the OS prefers-color-scheme; 'light'/'dark' are
+  // manual overrides persisted across reloads. Unknown/absent stored values
+  // fall back to auto so new installs match the system.
   const [theme, setTheme] = useState(() => {
-    try { return localStorage.getItem('cftasktracker-theme') || 'light'; } catch { return 'light'; }
+    try {
+      const stored = localStorage.getItem('cftasktracker-theme');
+      return stored === 'light' || stored === 'dark' ? stored : 'auto';
+    } catch { return 'auto'; }
   });
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false);
+  useEffect(() => {
+    const query = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!query) return undefined;
+    const onChange = (event) => setSystemDark(event.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  const effectiveTheme = theme === 'auto' ? (systemDark ? 'dark' : 'light') : theme;
+  // Toggle cycle: from auto, jump to the opposite of what is showing; explicit
+  // modes alternate light/dark, then return to auto. The button icon and label
+  // always describe the mode the click will switch TO (old convention).
+  const nextTheme = theme === 'auto'
+    ? (effectiveTheme === 'dark' ? 'light' : 'dark')
+    : (theme === 'dark' ? 'light' : 'auto');
+  const nextThemeLabel = nextTheme === 'auto' ? 'auto mode (follow system)' : `${nextTheme} mode`;
   // Board vs. personal dashboard (My Work view, todo.md #6). Persisted like
   // the theme so a reload lands back in the same view.
   const [view, setView] = useState(() => {
@@ -500,10 +522,10 @@ export default function App() {
   }, [visibleTasks, sprints]);
 
   if (authStatus === 'checking') return <main className="auth-page"><div className="auth-loading">Opening your workspace…</div></main>;
-  if (authStatus !== 'signedIn') return <AuthScreen onAuthenticate={acceptSession} apiRequest={apiFetch} inviteToken={inviteToken} resetToken={resetToken} theme={theme} />;
+  if (authStatus !== 'signedIn') return <AuthScreen onAuthenticate={acceptSession} apiRequest={apiFetch} inviteToken={inviteToken} resetToken={resetToken} theme={effectiveTheme} />;
 
   return (
-    <main className={`app-shell ${theme === 'dark' ? 'theme-dark' : ''}`} data-theme={theme}>
+    <main className={`app-shell ${effectiveTheme === 'dark' ? 'theme-dark' : ''}`} data-theme={effectiveTheme}>
       <header className="app-header">
         <a className="brand" href="/" aria-label="CFTaskTracker home"><span className="brand-mark" aria-hidden="true">CF</span><span><strong>CFTaskTracker</strong><small>Project workspace</small></span></a>
         <div className="header-actions">
@@ -537,7 +559,7 @@ export default function App() {
           </details>
           <button type="button" className="button button-quiet sprints-button" data-testid="sprints-button" onClick={() => setShowSprints(true)}>Sprints</button>
           <button type="button" className="button button-quiet team-button" onClick={() => setShowTeam(true)}>People</button>
-          <button className="button button-quiet theme-toggle" type="button" data-testid="theme-toggle" title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-pressed={theme === 'dark'} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}><span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span></button>
+          <button className="button button-quiet theme-toggle" type="button" data-testid="theme-toggle" title={`Switch to ${nextThemeLabel}`} aria-label={`Switch to ${nextThemeLabel}`} aria-pressed={effectiveTheme === 'dark'} onClick={() => setTheme(nextTheme)}><span aria-hidden="true">{nextTheme === 'dark' ? '☾' : nextTheme === 'light' ? '☀' : '◐'}</span></button>
           <details className="notification-menu" data-testid="notification-menu">
             <summary className="icon-button notification-bell" data-testid="notification-bell" aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}>
               <span aria-hidden="true">🔔</span>
