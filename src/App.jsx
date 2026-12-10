@@ -8,6 +8,7 @@ import SprintModal from './SprintModal';
 import WorkspaceMembersModal from './WorkspaceMembersModal';
 import ProfileModal from './ProfileModal';
 import ProfileViewer from './ProfileViewer';
+import MyWorkView from './MyWorkView';
 import ModalBackdrop from './ModalBackdrop';
 import Avatar from './Avatar';
 import { friendlyFetchError } from './requestError';
@@ -97,6 +98,11 @@ export default function App() {
   const [theme, setTheme] = useState(() => {
     try { return localStorage.getItem('cftasktracker-theme') || 'light'; } catch { return 'light'; }
   });
+  // Board vs. personal dashboard (My Work view, todo.md #6). Persisted like
+  // the theme so a reload lands back in the same view.
+  const [view, setView] = useState(() => {
+    try { return localStorage.getItem('cf-view') === 'mywork' ? 'mywork' : 'board'; } catch { return 'board'; }
+  });
   const loadSequence = useRef(0);
   const inviteHandled = useRef(false);
   const inviteToken = useMemo(() => new URLSearchParams(window.location.search).get('invite') || '', []);
@@ -139,6 +145,10 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem('cftasktracker-theme', theme); } catch { /* Storage may be unavailable. */ }
   }, [theme]);
+
+  useEffect(() => {
+    try { localStorage.setItem('cf-view', view); } catch { /* Storage may be unavailable. */ }
+  }, [view]);
 
   useEffect(() => {
     apiFetch('/api/auth/me').then(async (session) => {
@@ -568,17 +578,31 @@ export default function App() {
         </section>
 
         <section className="board-toolbar" aria-label="Board tools">
-          <div className="search-field"><span aria-hidden="true">⌕</span><input data-testid="task-search" type="search" value={query} placeholder="Search loaded tasks..." aria-label="Search tasks" onChange={(event) => setQuery(event.target.value)} /></div>
-          <fieldset className="priority-filters" data-testid="priority-filters"><legend className="sr-only">Filter by priority</legend>{priorities.map((priority) => <button type="button" key={priority} className={`filter-chip ${priorityFilters.includes(priority) ? 'is-active' : ''}`} aria-pressed={priorityFilters.includes(priority)} onClick={() => setPriorityFilters((current) => current.includes(priority) ? current.filter((item) => item !== priority) : [...current, priority])}>{priority}</button>)}</fieldset>
-          <select className="sort-select" aria-label="Sort tasks by" value={sortBy} onChange={(event) => setSortBy(event.target.value)}><option value="none">Sort: Default</option><option value="dueDate">Due date</option><option value="priority">Priority</option><option value="created">Date created</option><option value="title">Title</option></select>
-          <select className="issue-type-select" data-testid="issue-type-filters" aria-label="Filter by issue type" value={issueTypeFilter} onChange={(event) => setIssueTypeFilter(event.target.value)}><option value="">All types</option>{issueTypes.map((issueType) => <option key={issueType} value={issueType}>{issueType}</option>)}</select>
-          <select className="issue-type-select" data-testid="sprint-filter" aria-label="Filter by sprint" value={sprintFilter} onChange={(event) => setSprintFilter(event.target.value)}><option value="">All sprints</option><option value="none">No sprint</option>{sprints.map((sprint) => <option key={sprint.id} value={String(sprint.id)}>{sprint.name}</option>)}</select>
-          <div className="toolbar-progress" data-testid="board-progress" title={`${strip.done} of ${strip.total} visible tasks complete`}><span className="toolbar-progress-bar" aria-hidden="true"><span style={{ width: `${strip.percent}%` }} /></span><span className="toolbar-progress-text">{strip.percent}% done</span></div>
-          {(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
+          <fieldset className="view-switch" aria-label="Switch view" data-testid="view-switch">
+            <button type="button" data-testid="view-board-button" className={view === 'board' ? 'is-active' : ''} aria-pressed={view === 'board'} onClick={() => setView('board')}>Board</button>
+            <button type="button" data-testid="view-mywork-button" className={view === 'mywork' ? 'is-active' : ''} aria-pressed={view === 'mywork'} onClick={() => setView('mywork')}>My Work</button>
+          </fieldset>
+          {view === 'board' && (
+            <>
+              <div className="search-field"><span aria-hidden="true">⌕</span><input data-testid="task-search" type="search" value={query} placeholder="Search loaded tasks..." aria-label="Search tasks" onChange={(event) => setQuery(event.target.value)} /></div>
+              <fieldset className="priority-filters" data-testid="priority-filters"><legend className="sr-only">Filter by priority</legend>{priorities.map((priority) => <button type="button" key={priority} className={`filter-chip ${priorityFilters.includes(priority) ? 'is-active' : ''}`} aria-pressed={priorityFilters.includes(priority)} onClick={() => setPriorityFilters((current) => current.includes(priority) ? current.filter((item) => item !== priority) : [...current, priority])}>{priority}</button>)}</fieldset>
+              <select className="sort-select" aria-label="Sort tasks by" value={sortBy} onChange={(event) => setSortBy(event.target.value)}><option value="none">Sort: Default</option><option value="dueDate">Due date</option><option value="priority">Priority</option><option value="created">Date created</option><option value="title">Title</option></select>
+              <select className="issue-type-select" data-testid="issue-type-filters" aria-label="Filter by issue type" value={issueTypeFilter} onChange={(event) => setIssueTypeFilter(event.target.value)}><option value="">All types</option>{issueTypes.map((issueType) => <option key={issueType} value={issueType}>{issueType}</option>)}</select>
+              <select className="issue-type-select" data-testid="sprint-filter" aria-label="Filter by sprint" value={sprintFilter} onChange={(event) => setSprintFilter(event.target.value)}><option value="">All sprints</option><option value="none">No sprint</option>{sprints.map((sprint) => <option key={sprint.id} value={String(sprint.id)}>{sprint.name}</option>)}</select>
+              <div className="toolbar-progress" data-testid="board-progress" title={`${strip.done} of ${strip.total} visible tasks complete`}><span className="toolbar-progress-bar" aria-hidden="true"><span style={{ width: `${strip.percent}%` }} /></span><span className="toolbar-progress-text">{strip.percent}% done</span></div>
+              {(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
+            </>
+          )}
         </section>
 
-        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskReorder={reorderTask} onTaskDelete={deleteTask} onTaskOpen={openTaskHub} onViewProfile={openProfile} manualOrder={sortBy === 'none'} wipLimits={wipLimits} onWipLimitChange={saveWipLimit} workspaceId={workspaceId} /></section>
-        {nextCursor && <div className="load-more-wrap"><button type="button" className="button button-quiet" onClick={() => loadTasks(true, nextCursor)}>Load more tasks ({tasks.length} of {taskTotal})</button></div>}
+        {view === 'board' ? (
+          <>
+            <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskReorder={reorderTask} onTaskDelete={deleteTask} onTaskOpen={openTaskHub} onViewProfile={openProfile} manualOrder={sortBy === 'none'} wipLimits={wipLimits} onWipLimitChange={saveWipLimit} workspaceId={workspaceId} /></section>
+            {nextCursor && <div className="load-more-wrap"><button type="button" className="button button-quiet" onClick={() => loadTasks(true, nextCursor)}>Load more tasks ({tasks.length} of {taskTotal})</button></div>}
+          </>
+        ) : (
+          <MyWorkView tasks={tasks} currentUserId={user?.id} onTaskOpen={openTaskHub} />
+        )}
         <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
       </section>
 

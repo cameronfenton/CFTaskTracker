@@ -729,6 +729,52 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .brand-mark { width: 30px; height: 30px; }
   .button-primary { padding: 0 8px; font-size: 11px; }
 }
+/* ---- My Work view (personal dashboard) ---- */
+.view-switch { display: flex; gap: 3px; flex-shrink: 0; min-width: 0; margin: 0; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--input-surface); }
+.view-switch button { min-height: 32px; padding: 0 13px; border: 0; border-radius: 7px; color: #707a8f; background: transparent; font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.view-switch button:hover { color: var(--accent); }
+.view-switch button.is-active { color: var(--accent); background: var(--surface); box-shadow: 0 1px 4px rgba(23, 70, 70, .12); }
+.app-shell.theme-dark .view-switch button { color: #b1bad0; }
+.app-shell.theme-dark .view-switch button:hover { color: var(--accent); background: #11323d; }
+.app-shell.theme-dark .view-switch button.is-active { color: var(--accent); background: #123640; box-shadow: none; }
+.my-work-view { display: flex; flex-direction: column; gap: 16px; }
+.mywork-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.mywork-tile { display: flex; flex-direction: column; gap: 3px; padding: 12px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
+.mywork-tile strong { color: var(--title-color); font: 800 22px/1.2 'Manrope', sans-serif; letter-spacing: -.03em; }
+.mywork-tile span { color: var(--muted); font-size: 11px; font-weight: 600; }
+.mywork-tile.is-alert strong { color: #c64f5b; }
+.app-shell.theme-dark .mywork-tile.is-alert strong { color: #ff9aa2; }
+.mywork-section { padding: 15px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
+.mywork-section-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.mywork-section-head h2 { margin: 0; color: #7b86a0; font: 800 11px/1.4 'Manrope', sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+.app-shell.theme-dark .mywork-section-head h2 { color: #9fb0c8; }
+.mywork-count { display: grid; min-width: 22px; height: 22px; place-items: center; padding: 0 7px; border-radius: 7px; color: #798398; background: var(--subtle-surface); font-size: 10px; font-weight: 700; }
+.app-shell.theme-dark .mywork-count { color: #b1bad0; }
+.mywork-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 9px; }
+.mywork-row { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 11px 13px; border: 1px solid var(--card-line); border-radius: 11px; background: var(--input-surface); font-family: inherit; text-align: left; cursor: pointer; transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease; }
+.mywork-row:hover { transform: translateY(-1px); border-color: var(--accent); box-shadow: 0 6px 14px rgba(33, 70, 67, .08); }
+.app-shell.theme-dark .mywork-row:hover { box-shadow: 0 6px 14px rgba(0, 0, 0, .3); }
+.mywork-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.mywork-row-title { overflow: hidden; color: var(--title-color); font: 700 13px/1.4 'Manrope', sans-serif; text-overflow: ellipsis; white-space: nowrap; }
+.mywork-row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 10.5px; }
+.mywork-row-status { padding: 2px 8px; border-radius: 999px; color: var(--muted); background: var(--subtle-surface); font-size: 10px; font-weight: 600; }
+.mywork-row-due { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.mywork-row-due.is-overdue { color: #c64f5b; font-weight: 700; }
+.app-shell.theme-dark .mywork-row-due.is-overdue { color: #ff9aa2; }
+.mywork-row-time { margin-left: auto; white-space: nowrap; }
+.mywork-empty { margin: 0; padding: 15px 10px; border: 1px dashed var(--empty-line); border-radius: 10px; color: var(--muted); font-size: 11.5px; text-align: center; }
+.mywork-hint { margin: 10px 2px 0; color: var(--muted); font-size: 10.5px; }
+@media (max-width: 640px) {
+  .view-switch { width: 100%; }
+  .view-switch button { flex: 1; }
+  .my-work-view { gap: 12px; }
+  .mywork-summary { gap: 8px; }
+  .mywork-tile { padding: 10px 11px; }
+  .mywork-tile strong { font-size: 18px; }
+  .mywork-tile span { font-size: 10px; }
+  .mywork-section { padding: 12px; }
+  .mywork-grid { grid-template-columns: minmax(0, 1fr); }
+}
 /* Unified dropdown chevrons: the native select arrow sits flush against the
    right border, which reads as cramped. A custom SVG keeps ~10px of breathing
    room and follows the theme via --select-chevron. Lives at the end of the
