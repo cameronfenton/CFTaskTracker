@@ -7,15 +7,20 @@ const SPRINT_NAME = 'Burndown E2E Sprint';
 const TASK_PREFIX = 'Burndown E2E Task';
 const SPRINT_DAYS = 7; // today through today + 6, inclusive
 
-const fmtDate = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+// Sprint dates must be UTC dates: task_activity.created_at is written by
+// Postgres as a UTC timestamp string (migration 0001) and the burndown SQL
+// buckets completions by substr(created_at, 1, 10). Deriving "today" from the
+// local clock drifts from the UTC date after ~19:00 in UTC-5, which used to
+// push same-day completions onto sprint day 2 and fail the day-0 assertion.
+const fmtUtcDate = (date) => date.toISOString().slice(0, 10);
 
 // Signs in, clears leftovers from previous runs, and seeds a 7-day sprint with
 // 4 tasks where 2 complete today through a real Backlog → Done Complete PUT
 // (so the activity history records the transition the burndown counts).
 async function prepareWorkspace(page) {
   await page.goto('/');
-  const today = fmtDate(new Date());
-  const endsOn = fmtDate(new Date(Date.now() + (SPRINT_DAYS - 1) * 86400000));
+  const today = fmtUtcDate(new Date());
+  const endsOn = fmtUtcDate(new Date(Date.now() + (SPRINT_DAYS - 1) * 86400000));
   return page.evaluate(async ({ account, sprintName, taskPrefix, startsOn, endsOn, days }) => {
     const base = 'http://localhost:5002';
     const send = (path, body, workspaceId, method = 'POST') => fetch(`${base}${path}`, {
