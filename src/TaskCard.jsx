@@ -10,7 +10,7 @@ const assigneeLabel = (task) => {
   return task.assignee ? String(task.assignee) : '';
 };
 
-export default function TaskCard({ task, justMoved = false, onTaskUpdate, onTaskDelete, onTaskOpen, onPointerDragStart, onPointerDragMove, onPointerDragEnd, onPointerDragCancel }) {
+export default function TaskCard({ task, justMoved = false, onTaskUpdate, onTaskDelete, onTaskOpen, onViewProfile, onPointerDragStart, onPointerDragMove, onPointerDragEnd, onPointerDragCancel }) {
   const priority = task.priority || 'Medium';
   const issueType = task.issueType || 'Task';
   const commentCount = Number(task.commentCount || 0);
@@ -58,7 +58,13 @@ export default function TaskCard({ task, justMoved = false, onTaskUpdate, onTask
           <span className="subtask-rollup-text" data-testid="task-subtask-rollup-text">{subtaskDoneCount}/{subtaskCount} subtasks</span>
         </div>
       )}
-      <div className="task-card-footer"><span className="task-date"><span aria-hidden="true">◷</span> {dueLabel}</span>{assignee && <Avatar name={assignee} src={task.assigneeAvatarUrl || null} className="task-assignee" testId="task-card-assignee" />}</div>
+      <div className="task-card-footer"><span className="task-date"><span aria-hidden="true">◷</span> {dueLabel}</span>{assignee && (task.assigneeId && onViewProfile ? (
+        // A <button> is in KanbanBoard's INTERACTIVE_SELECTOR, so pointerdowns
+        // here never start a card drag and no stopPropagation is needed.
+        <button type="button" className="task-assignee-button" data-testid="task-card-assignee-button" aria-label={`View ${assignee}'s profile`} onClick={() => onViewProfile({ id: task.assigneeId, name: assignee, avatarUrl: task.assigneeAvatarUrl || null })}>
+          <Avatar name={assignee} src={task.assigneeAvatarUrl || null} className="task-assignee" testId="task-card-assignee" />
+        </button>
+      ) : <Avatar name={assignee} src={task.assigneeAvatarUrl || null} className="task-assignee" testId="task-card-assignee" />)}</div>
       <label className="task-status-label"><span className="sr-only">Move task to status</span><select className="task-status-dropdown" aria-label={`Move ${task.title || 'task'} to status`} value={task.status || 'Backlog'} onChange={(event) => onTaskUpdate?.({ ...task, status: event.target.value })}>{statuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
     </li>
   );

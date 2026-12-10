@@ -16,7 +16,7 @@ const TOUCH_SCROLL_CANCEL_PX = 10;
 // Everything that must stay clickable/tappable instead of starting a drag.
 const INTERACTIVE_SELECTOR = 'button, a, select, input, textarea, label, [role="button"], [contenteditable="true"]';
 
-export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, onTaskOpen }) {
+export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, onTaskOpen, onViewProfile }) {
   const [dropTarget, setDropTarget] = useState('');
   const [landedTaskId, setLandedTaskId] = useState(null);
   const pointerDrag = useRef(null);
@@ -196,6 +196,7 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
                   onTaskUpdate={onTaskUpdate}
                   onTaskDelete={onTaskDelete}
                   onTaskOpen={onTaskOpen}
+                  onViewProfile={onViewProfile}
                   justMoved={landedTaskId === task.id}
                   onPointerDragStart={(event) => handlePointerDragStart(event, task)}
                   onPointerDragMove={handlePointerDragMove}

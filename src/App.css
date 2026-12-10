@@ -348,6 +348,11 @@ h1 { margin-bottom: 8px; font: 800 clamp(27px, 3vw, 35px)/1.2 'Manrope', sans-se
 .task-date { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-date span { color: #a4aabe; font-size: 14px; vertical-align: -1px; }
 .task-assignee { display: grid; width: 23px; height: 23px; flex: 0 0 23px; place-items: center; border-radius: 50%; color: #5d55cb; background: #efedff; font-size: 10px; font-weight: 700; }
+/* Button wrapper so the assignee chip opens the profile viewer. It is in the
+   board's INTERACTIVE_SELECTOR, so pointerdowns on it never start a drag. */
+.task-assignee-button { display: inline-grid; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; }
+.task-assignee-button:hover .task-assignee { outline: 2px solid var(--accent); outline-offset: 1px; }
+.task-assignee-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .task-card-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .issue-badge { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 6px; color: #59657b; background: #eef1f6; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
 .issue-task { color: #59657b; background: #eef1f6; }

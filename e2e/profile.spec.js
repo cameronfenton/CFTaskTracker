@@ -149,6 +149,49 @@ test('uploads, replaces, and removes the profile photo', async ({ page }) => {
   await expect(chipAvatar).toHaveText(initial);
 });
 
+test('opens the read-only viewer from a task card assignee chip', async ({ page }) => {
+  // Seed a task assigned to the test account so the card footer renders the
+  // assignee button, then click it on the board.
+  const seeded = await page.evaluate(async (account) => {
+    const base = 'http://localhost:5002';
+    const login = await fetch(`${base}/api/auth/login`, {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: account.email, password: account.password }),
+    });
+    const session = await login.json();
+    const me = await (await fetch(`${base}/api/auth/me`, { credentials: 'include' })).json();
+    const created = await fetch(`${base}/api/tasks`, {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-Workspace-ID': String(session.activeWorkspaceId) },
+      body: JSON.stringify({ title: 'Profile Viewer Assignee E2E Task', status: 'Backlog', priority: 'Medium', assigneeId: me.user.id }),
+    });
+    if (!created.ok) throw new Error(`Could not seed the assignee task (${created.status}).`);
+    const task = await created.json();
+    return { taskId: task.id, workspaceId: session.activeWorkspaceId };
+  }, testAccount);
+
+  try {
+    // Fresh mount so the board state includes the seeded task.
+    await page.goto('/');
+    await page.waitForSelector('[data-testid="task-board"]');
+    const card = page.locator(`[data-testid="task-card"][data-task-id="${seeded.taskId}"]`);
+    await expect(card).toBeVisible();
+    await card.getByTestId('task-card-assignee-button').click();
+
+    const viewer = page.getByTestId('profile-viewer');
+    await expect(viewer).toBeVisible();
+    await expect(viewer.locator('#profile-viewer-title')).toHaveText(testAccount.name);
+    // Clicking the chip must NOT also open the task hub underneath.
+    await expect(page.locator('.task-hub-fields')).toHaveCount(0);
+  } finally {
+    await page.evaluate(async ({ taskId, workspaceId }) => {
+      await fetch(`http://localhost:5002/api/tasks/${taskId}`, {
+        method: 'DELETE', credentials: 'include', headers: { 'X-Workspace-ID': String(workspaceId) },
+      }).catch(() => {});
+    }, seeded).catch(() => {});
+  }
+});
+
 test('opens the read-only profile viewer over the People dialog and Escape closes only the top modal', async ({ page }) => {
   // The member row doubles as a button now: clicking it stacks the read-only
   // viewer over the People dialog.
