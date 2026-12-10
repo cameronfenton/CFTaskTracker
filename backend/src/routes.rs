@@ -109,6 +109,7 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
             "/api/tasks/{id}",
             get(get_task_route).put(update_task).delete(delete_task),
         )
+        .route("/api/tasks/{id}/position", put(reorder_task))
         .route(
             "/api/tasks/{id}/comments",
             get(list_task_comments).post(create_task_comment),
@@ -1851,6 +1852,7 @@ struct TaskView {
     subtask_count: i64,
     subtask_done_count: i64,
     sprint_id: Option<i64>,
+    rank: i32,
 }
 
 const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
@@ -1863,7 +1865,8 @@ const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '')
          t.parent_task_id,
          (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id) AS subtask_count,
          (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id AND c.status = 'Done Complete') AS subtask_done_count,
-         t.sprint_id
+         t.sprint_id,
+         t.rank
          FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id";
 
 #[derive(Deserialize)]
@@ -2200,9 +2203,12 @@ async fn create_task(
         None
     };
     let created_detail = format!("Created as {issue_type} ({priority})");
+    // New tasks join the end of their column: rank = column max + 1.
     let task_id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date, assignee_id, issue_type, parent_task_id, sprint_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
+        "INSERT INTO tasks (project_id, workspace_id, title, description, status, priority, due_date, assignee_id, issue_type, parent_task_id, sprint_id, rank)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                 COALESCE((SELECT MAX(rank) + 1 FROM tasks WHERE workspace_id = $2 AND status = $5), 1))
+         RETURNING id",
     )
     .bind(input.project_id)
     .bind(workspace.id)
@@ -2388,7 +2394,7 @@ async fn update_task(
     }
     let title = input.title.unwrap_or(existing.title).trim().to_owned();
     let description = input.description.unwrap_or(existing.description);
-    let status = input.status.unwrap_or(existing.status);
+    let status = input.status.unwrap_or_else(|| existing.status.clone());
     let priority = input.priority.unwrap_or(existing.priority);
     let due_date = input.due_date.unwrap_or(existing.due_date);
     let issue_type = input.issue_type.unwrap_or(existing.issue_type);
@@ -2441,9 +2447,22 @@ async fn update_task(
     } else {
         None
     };
+    // A status change moves the task to the end of the target column, matching
+    // task creation and the drag-reorder endpoint; other edits keep the rank.
+    let next_rank = if status != existing.status {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT COALESCE(MAX(rank), 0) + 1 FROM tasks WHERE workspace_id = $1 AND status = $2",
+        )
+        .bind(workspace.id)
+        .bind(&status)
+        .fetch_one(&state.pool)
+        .await?
+    } else {
+        existing.rank
+    };
     let mut transaction = state.pool.begin().await?;
     sqlx::query(
-        "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, assignee_id = $6, issue_type = $7, parent_task_id = $8, sprint_id = $9,
+        "UPDATE tasks SET title = $1, description = $2, status = $3, priority = $4, due_date = $5, assignee_id = $6, issue_type = $7, parent_task_id = $8, sprint_id = $9, rank = $12,
          updated_at = to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
          WHERE id = $10 AND workspace_id = $11",
     )
@@ -2458,6 +2477,7 @@ async fn update_task(
     .bind(sprint_id)
     .bind(task_id)
     .bind(workspace.id)
+    .bind(next_rank)
     .execute(&mut *transaction)
     .await?;
     if let Some(labels) = normalized_labels {
@@ -2499,6 +2519,103 @@ async fn update_task(
         )
         .await;
     }
+    Ok(Json(get_task(&state.pool, task_id, workspace.id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskPositionInput {
+    status: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_nullable_id")]
+    before_id: Option<Option<i64>>,
+}
+
+/// Manual board ordering (drag-and-drop): moves a task into `status` (default:
+/// its current column) at the position identified by `beforeId` — the card it
+/// should land directly above; `null` appends to the end of the column. The
+/// whole target column is renumbered (rank = position + 1) afterwards. Gaps in
+/// rank are fine — only relative order matters.
+async fn reorder_task(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<TaskPositionInput>,
+) -> Result<Json<TaskView>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let existing = get_task(&state.pool, task_id, workspace.id).await?;
+    let status = input.status.unwrap_or_else(|| existing.status.clone());
+    if !TASK_STATUSES.contains(&status.as_str()) {
+        return Err(ApiError::bad_request("Invalid task status."));
+    }
+    // The target column in current board order, excluding the dragged card.
+    let column_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM tasks WHERE workspace_id = $1 AND status = $2 AND id <> $3 ORDER BY rank, id",
+    )
+    .bind(workspace.id)
+    .bind(&status)
+    .bind(task_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let insert_at = match input.before_id.flatten() {
+        Some(before) if before == task_id => {
+            return Err(ApiError::bad_request(
+                "A task cannot be dropped onto itself.",
+            ));
+        }
+        Some(before) => column_ids
+            .iter()
+            .position(|id| *id == before)
+            .ok_or_else(|| {
+                ApiError::bad_request(
+                    "The card before the drop position is not in the target column.",
+                )
+            })?,
+        None => column_ids.len(),
+    };
+    let mut new_order = column_ids;
+    new_order.insert(insert_at, task_id);
+
+    let mut transaction = state.pool.begin().await?;
+    for (position, id) in new_order.iter().enumerate() {
+        let rank = position as i32 + 1;
+        if *id == task_id {
+            sqlx::query(
+                "UPDATE tasks SET status = $1, rank = $2, updated_at = to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+                 WHERE id = $3 AND workspace_id = $4",
+            )
+            .bind(&status)
+            .bind(rank)
+            .bind(task_id)
+            .bind(workspace.id)
+            .execute(&mut *transaction)
+            .await?;
+        } else {
+            // Renumber neighbors without touching their updated_at — a drag is
+            // not an edit of those tasks.
+            sqlx::query("UPDATE tasks SET rank = $1 WHERE id = $2 AND workspace_id = $3")
+                .bind(rank)
+                .bind(id)
+                .bind(workspace.id)
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    if status != existing.status {
+        let detail =
+            truncate_activity_text(&format!("status: {} → {}", existing.status, status), 1_000);
+        sqlx::query(
+            "INSERT INTO task_activity (task_id, workspace_id, actor_id, action, detail)
+             VALUES ($1, $2, $3, 'updated', $4)",
+        )
+        .bind(task_id)
+        .bind(workspace.id)
+        .bind(user.id)
+        .bind(detail)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
     Ok(Json(get_task(&state.pool, task_id, workspace.id).await?))
 }
 
