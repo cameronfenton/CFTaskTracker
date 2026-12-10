@@ -1,8 +1,8 @@
 # CFTaskTracker
 
-An open-source project and task tracker: a responsive Kanban board with sprints and burndown charts, workspaces with teams and invitations, comments, attachments, and a Rust + PostgreSQL API. GPL-3.0-licensed, non-monetized, no telemetry.
+An open-source project and task tracker: a responsive Kanban board with sprints and burndown charts, workspaces with teams and invitations, comments, attachments, and a Rust + PostgreSQL API. AGPL-3.0-licensed, non-monetized, no telemetry.
 
-![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
+![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)
 ![CI](https://github.com/cameronfenton/CFTaskTracker/actions/workflows/ci.yml/badge.svg)
 ![Rust](https://img.shields.io/badge/rust-stable-orange.svg)
 ![React](https://img.shields.io/badge/react-19-61dafb.svg)
@@ -172,4 +172,4 @@ Use the in-app **Request a feature** and **Report a bug** links. They point at `
 
 ## License
 
-Released under the GNU General Public License v3.0. See [LICENSE](LICENSE).
+Released under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE).
