@@ -110,6 +110,45 @@ test('creates a task, opens the hub from a card click, and round-trips an edit',
   await editedCard.getByTestId('task-card-comments').click();
   await expect(hub).toBeVisible();
   await expect(page.getByTestId('task-comment-input')).toBeFocused();
+
+  // Rich comments: @mention autocomplete. Escape closes the dropdown without
+  // closing the hub (stopPropagation shields ModalBackdrop's document listener).
+  const commentInput = page.getByTestId('task-comment-input');
+  await commentInput.fill('hey @CFT');
+  const mentionOption = page.getByTestId('mention-option');
+  await expect(page.getByTestId('mention-menu')).toBeVisible();
+  await expect(mentionOption).toContainText(testAccount.name);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('mention-menu')).toBeHidden();
+  await expect(hub).toBeVisible();
+
+  // Enter inserts the lowercase token the backend matcher recognizes (the
+  // text before @ stays; a trailing space separates the mention). The
+  // dropdown is reopened with real keystrokes — a fill() of the SAME value
+  // is suppressed by React's input value tracking, so no change event fires.
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('T');
+  await expect(page.getByTestId('mention-menu')).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(commentInput).toHaveValue('hey @cftasktracker ');
+
+  // Preview renders the markdown subset as safe React nodes (no raw markup).
+  await commentInput.fill('**bold** `code` [site](https://example.com) @cftasktracker');
+  await page.getByTestId('task-comment-preview-toggle').click();
+  const preview = page.getByTestId('task-comment-preview');
+  await expect(preview.locator('strong')).toHaveText('bold');
+  await expect(preview.locator('code')).toHaveText('code');
+  await expect(preview.getByRole('link')).toHaveAttribute('href', 'https://example.com');
+  await expect(preview.getByTestId('comment-mention-button')).toHaveText('@cftasktracker');
+  await expect(preview).not.toContainText('**bold**');
+
+  // Posting keeps the rendered markup in the comment list.
+  await page.getByTestId('task-comment-preview-toggle').click();
+  await page.getByTestId('task-comment-submit').click();
+  const posted = page.getByTestId('task-comment-body').last();
+  await expect(posted.locator('strong')).toHaveText('bold');
+  await expect(posted.locator('code')).toHaveText('code');
+  await expect(posted.getByTestId('comment-mention-button')).toHaveText('@cftasktracker');
 });
 
 test('filters tasks by search query and priority', async ({ page }) => {

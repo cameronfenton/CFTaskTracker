@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Avatar from './Avatar';
+import renderCommentBody, { mentionCandidates } from './CommentMarkup';
 import { friendlyFetchError } from './requestError';
 
 // Mirrors KanbanBoard's columns and TaskForm's option lists — the hub edits the
@@ -74,6 +75,12 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
   const [subtasks, setSubtasks] = useState([]);
   const [attachments, setAttachments] = useState([]);
   const [draft, setDraft] = useState('');
+  // @mention autocomplete state: { query, from, to, index, candidates } — from/to
+  // are the draft indices of the "@query" text being replaced on insert.
+  const [mention, setMention] = useState(null);
+  const [previewing, setPreviewing] = useState(false);
+  // Caret position to apply after an insert re-renders the textarea.
+  const [caretRequest, setCaretRequest] = useState(null);
   const [subtaskDraft, setSubtaskDraft] = useState('');
   const [submittingSubtask, setSubmittingSubtask] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
@@ -112,6 +119,19 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
     commentInputRef.current?.focus({ preventScroll: true });
     return undefined;
   }, [focusComment]);
+
+  // Apply a pending caret position (after inserting a mention) once the new
+  // draft has re-rendered into the textarea.
+  useEffect(() => {
+    if (caretRequest === null) return undefined;
+    const el = commentInputRef.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(caretRequest, caretRequest);
+    }
+    setCaretRequest(null);
+    return undefined;
+  }, [caretRequest]);
 
   const updateField = (name, value) => {
     setFields((current) => ({ ...current, [name]: value }));
@@ -192,6 +212,58 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
     await loadDiscussion();
   };
 
+  // @mention autocomplete: detect "@query" at the caret, rank workspace
+  // members whose name/email tokens match (same variants the backend
+  // notification matcher uses), and expose them in a dropdown.
+  const syncMention = (value, caret) => {
+    const match = /@([A-Za-z0-9._+-]*)$/.exec(value.slice(0, caret));
+    if (!match) {
+      setMention(null);
+      return;
+    }
+    const candidates = mentionCandidates(members, match[1]);
+    if (!candidates.length) {
+      setMention(null);
+      return;
+    }
+    setMention({ query: match[1], from: caret - match[0].length, to: caret, index: 0, candidates });
+  };
+
+  const handleCommentChange = (event) => {
+    const value = event.target.value;
+    setDraft(value);
+    setError('');
+    syncMention(value, event.target.selectionStart ?? value.length);
+  };
+
+  const insertMention = (entry) => {
+    if (!mention) return;
+    const insert = `@${entry.token} `;
+    setDraft(draft.slice(0, mention.from) + insert + draft.slice(mention.to));
+    setMention(null);
+    setCaretRequest(mention.from + insert.length);
+  };
+
+  const handleCommentKeyDown = (event) => {
+    if (!mention) return;
+    const count = mention.candidates.length;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setMention((current) => ({ ...current, index: (current.index + 1) % count }));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setMention((current) => ({ ...current, index: (current.index - 1 + count) % count }));
+    } else if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault();
+      insertMention(mention.candidates[mention.index]);
+    } else if (event.key === 'Escape') {
+      // Close the dropdown only — stopPropagation keeps the event from the
+      // document-level listener in ModalBackdrop, so the hub stays open.
+      event.stopPropagation();
+      setMention(null);
+    }
+  };
+
   const submitComment = async (event) => {
     event.preventDefault();
     const body = draft.trim();
@@ -208,6 +280,8 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
         body: JSON.stringify({ body }),
       });
       setDraft('');
+      setMention(null);
+      setPreviewing(false);
       setError('');
       await loadDiscussion();
     } catch (commentError) {
@@ -407,12 +481,42 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
             <li key={comment.id} data-testid="task-comment">
               <PersonButton id={comment.authorId} name={comment.authorName} avatarUrl={comment.authorAvatarUrl} avatarClass="comment-avatar" labelClass="comment-author" label={comment.authorName} onViewProfile={onViewProfile} testId="comment-author-button" />
               <span className="comment-meta">{formatTimestamp(comment.createdAt)}</span>
-              <p>{comment.body}</p>
+              <p className="comment-body" data-testid="task-comment-body">{renderCommentBody(comment.body, { members, onViewProfile })}</p>
             </li>
           )) : <li className="task-details-empty">No comments yet.</li>}
         </ul>
         <form className="comment-form" data-testid="task-comment-form" onSubmit={submitComment}>
-          <textarea ref={commentInputRef} data-testid="task-comment-input" aria-label="Write a comment" placeholder="Write a comment…" maxLength={5000} value={draft} onChange={(event) => { setDraft(event.target.value); setError(''); }} />
+          <div className="comment-form-head">
+            <span className="comment-hint">Supports **bold**, `code`, [links](https://…), and @mentions.</span>
+            <button type="button" className="comment-preview-toggle" data-testid="task-comment-preview-toggle" aria-pressed={previewing} onClick={() => { setPreviewing((current) => !current); setMention(null); }}>
+              {previewing ? 'Write' : 'Preview'}
+            </button>
+          </div>
+          {previewing ? (
+            <div className="comment-preview comment-body" data-testid="task-comment-preview">
+              {draft.trim()
+                ? renderCommentBody(draft, { members, onViewProfile })
+                : <span className="task-details-empty">Nothing to preview yet.</span>}
+            </div>
+          ) : (
+            <div className="comment-input-wrap">
+              <textarea ref={commentInputRef} data-testid="task-comment-input" aria-label="Write a comment" placeholder="Write a comment… Use @ to mention a teammate." maxLength={5000} value={draft} onChange={handleCommentChange} onKeyDown={handleCommentKeyDown} onBlur={() => setMention(null)} />
+              {mention && (
+                // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: listbox semantics for screen readers; keyboard interaction lives in the textarea's keydown handler (arrows/Enter/Tab/Escape keep focus there), so the menu itself is not a tab stop
+                <ul className="mention-menu" id="mention-menu" role="listbox" aria-label="Mention suggestions" data-testid="mention-menu">
+                  {mention.candidates.map((entry, index) => (
+                    // biome-ignore lint/a11y/useFocusableInteractive: options are driven by the textarea keydown handler, not by focus; mouse/touch selection uses onPointerDown below
+                    // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: option semantics pair with the listbox above; activation is pointer-based with keyboard parity via the textarea
+                    <li key={entry.member.id} role="option" aria-selected={index === mention.index} className={`mention-option${index === mention.index ? ' is-active' : ''}`} data-testid="mention-option" onPointerDown={(event) => { event.preventDefault(); insertMention(entry); }}>
+                      <Avatar name={entry.member.name} src={entry.member.avatarUrl || null} className="comment-avatar" />
+                      <span className="mention-option-name">{entry.member.name}</span>
+                      <span className="mention-option-token">@{entry.token}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           <button type="submit" data-testid="task-comment-submit" disabled={submitting || !draft.trim()}>{submitting ? 'Posting…' : 'Post comment'}</button>
         </form>
       </section>

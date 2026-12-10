@@ -4,6 +4,8 @@ User-facing changes are recorded here. This project follows Semantic Versioning:
 
 ## [Unreleased]
 
+- Richer comments: the comment box now supports a safe markdown subset — **bold**, `code`, [text](https://example.com) links (http/https only), and line breaks — rendered as escaped React nodes (no HTML injection). Typing `@` opens an autocomplete dropdown of workspace members (matched on display-name words and email handles — the same tokens the mention-notification matcher uses) with arrow-key + Enter/Tab or click selection; inserted mentions render as chips in posted comments, and clicking a chip opens that member's profile viewer. A Preview toggle shows how the draft will render before posting.
+
 ## [0.4.0] - 2026-12-09
 
 - Added user profiles: every user now has a bio (≤500 characters), an optional profile photo, and up to 8 social links (website, GitHub, LinkedIn, X, Mastodon, YouTube — one per platform, http/https only). Photos are validated by magic bytes (PNG, JPEG, WebP, GIF), capped by `AVATAR_MAX_BYTES` (default 2 MiB), and stored on disk under `AVATARS_DIR` (default `avatars/`, gitignored); replacing or deleting a photo removes the old file. API: `GET /api/users/{id}/profile`, `PUT /api/me/profile`, `POST/DELETE /api/me/avatar`, `GET /api/users/{id}/avatar`.

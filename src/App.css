@@ -436,6 +436,25 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .comment-form textarea { min-height: 64px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: #fbfcfe; font-family: inherit; font-size: 12.5px; line-height: 1.5; resize: vertical; }
 .comment-form button { justify-self: end; min-height: 36px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 8px; color: #fff; background: var(--accent); font-weight: 600; }
 .comment-form button:disabled { opacity: .55; }
+/* Rich comments: hint + preview toggle, rendered body, mention dropdown. */
+.comment-form-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.comment-hint { color: #97a1b5; font-size: 10.5px; }
+/* More specific than the generic .comment-form button accent style above. */
+.comment-form button.comment-preview-toggle { justify-self: start; min-height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: transparent; font-size: 10.5px; font-weight: 600; }
+.comment-form button.comment-preview-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.comment-input-wrap { position: relative; }
+.comment-preview { min-height: 64px; padding: 9px 12px; border: 1px dashed var(--line); border-radius: 9px; background: #fbfcfe; }
+.comment-body { white-space: pre-wrap; }
+.comment-body code { padding: 1px 5px; border-radius: 5px; color: #125e60; background: #e8f4f1; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+.comment-body a { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
+.mention-chip { padding: 1px 6px; border-radius: 999px; color: #125e60; background: var(--accent-soft); font-weight: 600; }
+.comment-form .mention-chip-button, .mention-chip-button { border: none; font: inherit; font-weight: 600; cursor: pointer; }
+.mention-chip-button:hover { color: #0d4a4c; background: #bfe6df; }
+.mention-menu { position: absolute; z-index: 30; top: calc(100% + 4px); right: 0; left: 0; display: grid; gap: 2px; max-height: 180px; overflow-y: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 9px; background: #fff; box-shadow: 0 8px 22px rgba(15, 23, 42, .14); list-style: none; }
+.mention-option { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 7px; cursor: pointer; font-size: 12px; }
+.mention-option.is-active, .mention-option:hover { background: var(--accent-soft); }
+.mention-option-name { flex: 1; min-width: 0; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
+.mention-option-token { color: #97a1b5; font-size: 10.5px; }
 .subtask-chip { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 6px; color: var(--accent); background: var(--accent-soft); font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
 .subtask-rollup { display: grid; gap: 4px; margin-top: 9px; }
 .subtask-rollup-bar { display: block; height: 5px; overflow: hidden; border-radius: 999px; background: var(--line); }
@@ -480,6 +499,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .app-shell.theme-dark .comment-list p { color: #b9c3d6; }
 .app-shell.theme-dark .comment-form textarea { color: var(--ink); border-color: var(--line); background: var(--input-surface); }
 .app-shell.theme-dark .comment-form button { color: #09202a; border-color: #ff8275; background: #ff8275; }
+/* Preview toggle keeps its ghost look in dark mode (must out-specify the
+   generic .comment-form button accent rule above). */
+.app-shell.theme-dark .comment-form button.comment-preview-toggle { color: var(--muted); border-color: var(--line); background: transparent; }
+.app-shell.theme-dark .comment-form button.comment-preview-toggle[aria-pressed="true"] { border-color: #ff8275; color: #ff8275; }
+.app-shell.theme-dark .comment-preview { border-color: var(--line); background: var(--input-surface); }
+.app-shell.theme-dark .comment-body code { color: #9bf0e6; background: #17454c; }
+.app-shell.theme-dark .mention-chip { color: #9bf0e6; background: #17454c; }
+.app-shell.theme-dark .mention-chip-button:hover { color: #d7fff8; background: #1d565f; }
+.app-shell.theme-dark .mention-menu { border-color: var(--line); background: var(--input-surface); box-shadow: 0 8px 22px rgba(0, 0, 0, .45); }
+.app-shell.theme-dark .mention-option.is-active, .app-shell.theme-dark .mention-option:hover { background: #1c2a3a; }
 .app-shell.theme-dark .comment-author,
 .app-shell.theme-dark .activity-entry strong { color: var(--title-color); }
 .app-shell.theme-dark .activity-detail { color: #8fa0b5; }
