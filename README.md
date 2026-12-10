@@ -10,14 +10,10 @@ An open-source project and task tracker: a responsive Kanban board with sprints 
 
 ## Screenshots
 
-> 📸 Screenshots are pending capture before publication. Planned: `docs/screenshots/board-light.png`, `board-dark.png`, `task-details.png`, `sprint-burndown.png` — capture them from a running instance with demo data, then uncomment.
-
-<!--
 ![Board (light)](docs/screenshots/board-light.png)
 ![Board (dark)](docs/screenshots/board-dark.png)
 ![Task details](docs/screenshots/task-details.png)
 ![Sprint burndown](docs/screenshots/sprint-burndown.png)
--->
 
 ## Features
 
