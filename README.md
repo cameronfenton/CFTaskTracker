@@ -129,7 +129,7 @@ Backend tests run against a `cftasktracker_test` database (see the CI workflow f
 
 ## Project status
 
-Version **0.3.0** is tagged locally. The full verification suite passed on 2026-12-09: frontend lint and build, `cargo fmt` and `clippy -D warnings`, backend tests (7/7 against PostgreSQL), a dedicated API smoke pass covering password reset, export, attachments, and notifications, and the Playwright suite (7/7, including sprint-burndown end-to-end coverage). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Version **0.4.0** is tagged locally. The full verification suite passed on 2026-12-09: frontend lint and build, `cargo fmt` and `clippy -D warnings`, backend tests (13/13 against PostgreSQL), a dedicated API smoke pass covering profiles and photos (`phase8-smoke.py`, 16/16) on top of the v0.3.0 feature smokes, and the Playwright suites (17 tests: board layout 12, sprint burndown 1, profiles and photos 4). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 The repository is not published yet: creating the public GitHub repo, pushing, and cutting the GitHub Release await GitHub authentication. Before a public production deployment, also set `VITE_GITHUB_REPOSITORY_URL` to the real repo URL, configure PostgreSQL and `ATTACHMENTS_DIR` backups, and set `SMTP_HOST` so recovery and invitation emails are delivered. Planned next: shared (Redis) rate limiting, screenshot capture, and e2e coverage for the newest features.
 
