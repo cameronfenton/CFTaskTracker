@@ -433,7 +433,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .activity-entry strong { color: var(--ink); }
 .activity-detail { flex-basis: 100%; color: #7b86a0; overflow-wrap: anywhere; }
 .comment-form { display: grid; gap: 8px; margin-top: 10px; }
-.comment-form textarea { min-height: 64px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: #fbfcfe; font-family: inherit; font-size: 12.5px; line-height: 1.5; resize: vertical; }
+/* width: 100% matters: the textarea sits inside .comment-input-wrap (a plain
+   block div for the mention dropdown's positioning context), so it would
+   otherwise fall back to the intrinsic cols-based width instead of filling
+   the form like the hub's other fields do. */
+.comment-form textarea { width: 100%; min-height: 64px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: #fbfcfe; font-family: inherit; font-size: 12.5px; line-height: 1.5; resize: vertical; }
 .comment-form button { justify-self: end; min-height: 36px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 8px; color: #fff; background: var(--accent); font-weight: 600; }
 .comment-form button:disabled { opacity: .55; }
 /* Rich comments: hint + preview toggle, rendered body, mention dropdown. */
