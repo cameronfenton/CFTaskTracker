@@ -1,9 +1,42 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import TaskCard from './TaskCard';
 
 // WIP limits are whole numbers in this range; blank clears the column's limit.
 const WIP_LIMIT_MIN = 1;
 const WIP_LIMIT_MAX = 99;
+
+// The board is a single row of six columns above this width; below it the CSS
+// media queries re-flow the grid, so the collapse feature only narrows grid
+// tracks on the wide layout (narrow screens just get short collapsed cards).
+const WIDE_BOARD_MEDIA = '(min-width: 1101px)';
+const COLLAPSED_TRACK_PX = 60;
+const EXPANDED_TRACK_MIN_PX = 220;
+const BOARD_GAP_PX = 14;
+
+function collapsedStorageKey(workspaceId) {
+  return `cftracker:collapsed-columns:${workspaceId ?? 'default'}`;
+}
+
+function loadCollapsedColumns(workspaceId) {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(collapsedStorageKey(workspaceId)) || '[]');
+    return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function useWideBoard() {
+  const [wide, setWide] = useState(() => window.matchMedia?.(WIDE_BOARD_MEDIA).matches ?? true);
+  useEffect(() => {
+    const query = window.matchMedia?.(WIDE_BOARD_MEDIA);
+    if (!query) return undefined;
+    const onChange = (event) => setWide(event.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  return wide;
+}
 
 const columns = [
   { title: 'Backlog', status: 'Backlog', marker: '01' },
@@ -20,7 +53,7 @@ const TOUCH_SCROLL_CANCEL_PX = 10;
 // Everything that must stay clickable/tappable instead of starting a drag.
 const INTERACTIVE_SELECTOR = 'button, a, select, input, textarea, label, [role="button"], [contenteditable="true"]';
 
-export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, onTaskDelete, onTaskOpen, onViewProfile, manualOrder = false, wipLimits = {}, onWipLimitChange }) {
+export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, onTaskDelete, onTaskOpen, onViewProfile, manualOrder = false, wipLimits = {}, onWipLimitChange, workspaceId = null }) {
   const [dropTarget, setDropTarget] = useState('');
   const [landedTaskId, setLandedTaskId] = useState(null);
   // Where the dragged card would land: { status, insertIndex, beforeId }.
@@ -38,6 +71,40 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, o
   // Escape cancels; the input unmounts right after, so the blur that follows
   // must not commit the draft.
   const limitCancel = useRef(false);
+  // Collapsed columns (per workspace, persisted in localStorage). On the wide
+  // layout a collapsed column narrows to a vertical strip; below 1101px the
+  // grid re-flows anyway and a collapsed column is just a short header card.
+  const wideBoard = useWideBoard();
+  const [collapsedColumns, setCollapsedColumns] = useState(() => loadCollapsedColumns(workspaceId));
+  useEffect(() => {
+    setCollapsedColumns(loadCollapsedColumns(workspaceId));
+  }, [workspaceId]);
+
+  const toggleColumnCollapsed = (status) => {
+    setCollapsedColumns((current) => {
+      const next = new Set(current);
+      if (next.has(status)) next.delete(status);
+      else next.add(status);
+      try {
+        window.localStorage.setItem(collapsedStorageKey(workspaceId), JSON.stringify([...next]));
+      } catch {
+        // localStorage unavailable (private mode etc.): collapse still works,
+        // it just won't survive a reload.
+      }
+      return next;
+    });
+  };
+
+  // Inline grid tracks so collapsed columns actually free up board width; the
+  // CSS min-width only makes sense for the all-expanded six-column layout.
+  const boardStyle = wideBoard && collapsedColumns.size > 0
+    ? {
+      gridTemplateColumns: columns.map((column) => (collapsedColumns.has(column.status)
+        ? `${COLLAPSED_TRACK_PX}px`
+        : `minmax(${EXPANDED_TRACK_MIN_PX}px, 1fr)`)).join(' '),
+      minWidth: columns.reduce((total, column) => total + (collapsedColumns.has(column.status) ? COLLAPSED_TRACK_PX : EXPANDED_TRACK_MIN_PX), BOARD_GAP_PX * (columns.length - 1)),
+    }
+    : undefined;
 
   const openLimitEditor = (status) => {
     limitCancel.current = false;
@@ -277,8 +344,9 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, o
   };
 
   return (
-    <section className="kanban-board" data-testid="kanban-board" aria-label="Kanban board">
+    <section className="kanban-board" data-testid="kanban-board" aria-label="Kanban board" style={boardStyle}>
       {columns.map((column) => {
+        const isCollapsed = collapsedColumns.has(column.status);
         const columnTasks = sortColumnTasks(tasks.filter((task) => task.status === column.status));
         const hintActive = Boolean(dragInfo) && dropHint?.status === column.status;
         const limit = wipLimits[column.status] ?? null;
@@ -314,7 +382,7 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, o
         return (
           <section
             key={column.status}
-            className={`kanban-column column-${column.marker} ${dropTarget === column.status ? 'is-drop-target' : ''}`}
+            className={`kanban-column column-${column.marker} ${dropTarget === column.status ? 'is-drop-target' : ''} ${isCollapsed ? 'is-collapsed' : ''}`}
             data-testid="kanban-column"
             data-testid-column={column.status}
             aria-label={column.title}
@@ -346,17 +414,36 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, o
                   type="button"
                   className={`column-count ${overLimit ? 'is-over-limit' : ''} ${limit != null ? 'has-limit' : ''}`}
                   data-testid="column-count"
-                  title={limit != null ? `WIP limit: ${limit}. Click to edit.` : 'No WIP limit. Click to set one.'}
-                  aria-label={`${column.title}: ${columnTasks.length} tasks${limit != null ? `, WIP limit ${limit}${overLimit ? ', over limit' : ''}` : ''}. Edit WIP limit.`}
-                  onClick={() => openLimitEditor(column.status)}
+                  title={isCollapsed
+                    ? `${columnTasks.length} tasks. Click to expand the column.`
+                    : (limit != null ? `WIP limit: ${limit}. Click to edit.` : 'No WIP limit. Click to set one.')}
+                  aria-label={isCollapsed
+                    ? `${column.title}: ${columnTasks.length} tasks. Expand column.`
+                    : `${column.title}: ${columnTasks.length} tasks${limit != null ? `, WIP limit ${limit}${overLimit ? ', over limit' : ''}` : ''}. Edit WIP limit.`}
+                  // A collapsed strip is too narrow for the limit editor, so its
+                  // chip expands the column instead.
+                  onClick={() => (isCollapsed ? toggleColumnCollapsed(column.status) : openLimitEditor(column.status))}
                 >
                   {limit != null ? `${columnTasks.length} / ${limit}` : columnTasks.length}
                 </button>
               )}
+              <button
+                type="button"
+                className="column-collapse"
+                data-testid="column-collapse"
+                aria-expanded={!isCollapsed}
+                aria-label={isCollapsed ? `Expand ${column.title}` : `Collapse ${column.title}`}
+                title={isCollapsed ? `Expand ${column.title}` : `Collapse ${column.title}`}
+                onClick={() => toggleColumnCollapsed(column.status)}
+              >
+                <span aria-hidden="true">{isCollapsed ? '‹' : '›'}</span>
+              </button>
             </header>
-            <ul className="column-task-list">
-              {listItems.length ? listItems : <li className="column-empty" data-testid="column-empty">Nothing here yet</li>}
-            </ul>
+            {!isCollapsed && (
+              <ul className="column-task-list">
+                {listItems.length ? listItems : <li className="column-empty" data-testid="column-empty">Nothing here yet</li>}
+              </ul>
+            )}
           </section>
         );
       })}

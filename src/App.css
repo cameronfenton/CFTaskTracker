@@ -55,6 +55,8 @@
 .app-shell.theme-dark .column-count.has-limit { color: #7fe3da; background: #123c43; }
 .app-shell.theme-dark .column-count.is-over-limit, .app-shell.theme-dark .column-count.is-over-limit:hover { color: #ff9aa2; background: #47232b; }
 .app-shell.theme-dark .column-limit-input { border-color: #2c4a5a; color: #dce2f0; background: #0e2836; }
+.app-shell.theme-dark .column-collapse { color: #93a7b5; }
+.app-shell.theme-dark .column-collapse:hover { color: var(--accent); background: #123c43; }
 .app-shell.theme-dark .column-empty { color: #9bb9c2; border-color: var(--empty-line); }
 .app-shell.theme-dark .task-card { border-color: var(--card-line); background: #102b39; box-shadow: 0 3px 10px rgba(0, 0, 0, .18); }
 .app-shell.theme-dark .task-card:hover { border-color: #3c9996; box-shadow: 0 9px 18px rgba(0, 0, 0, .28); }
@@ -323,6 +325,21 @@ h1 { margin-bottom: 8px; font: 800 clamp(27px, 3vw, 35px)/1.2 'Manrope', sans-se
 .column-count.is-over-limit, .column-count.is-over-limit:hover { color: #c64f5b; background: #ffe0e4; }
 .column-limit-input { width: 62px; height: 22px; padding: 0 6px; border: 1px solid #c8d0de; border-radius: 7px; color: #404b61; background: #fff; font-family: inherit; font-size: 10px; font-weight: 700; }
 .column-limit-input:focus { border-color: var(--accent); outline: none; }
+/* Chevron toggle folds a column into a thin strip; the set of collapsed
+   columns is persisted per workspace in localStorage (KanbanBoard.jsx). */
+.column-collapse { display: grid; width: 22px; height: 22px; flex: 0 0 22px; place-items: center; padding: 0; border: 0; border-radius: 7px; color: #798398; background: transparent; font-family: inherit; font-size: 15px; line-height: 1; cursor: pointer; }
+.column-collapse:hover { color: var(--accent); background: var(--accent-soft); }
+.kanban-column.is-collapsed { min-height: 0; }
+/* Wide layout only: a collapsed column narrows to a vertical strip (the grid
+   tracks shrink via an inline template on the board) with the title reading
+   bottom-to-top; below 1101px the grid re-flows anyway and a collapsed column
+   is just a short header card. */
+@media (min-width: 1101px) {
+  .kanban-column.is-collapsed { padding: 12px 8px; }
+  .kanban-column.is-collapsed .column-header { flex-direction: column; align-items: center; justify-content: flex-start; gap: 10px; margin: 0; }
+  .kanban-column.is-collapsed .column-title { flex-direction: column; gap: 8px; }
+  .kanban-column.is-collapsed .column-title h2 { max-height: 240px; writing-mode: vertical-rl; transform: rotate(180deg); }
+}
 .column-task-list { display: flex; flex-direction: column; gap: 9px; margin: 0; padding: 0; list-style: none; }
 .column-empty { padding: 18px 8px; border: 1px dashed #d6dbe6; border-radius: 10px; color: #9aa2b1; font-size: 11px; text-align: center; }
 /* Drop-position marker rendered among the cards while dragging in manual

@@ -577,7 +577,7 @@ export default function App() {
           {(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
         </section>
 
-        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskReorder={reorderTask} onTaskDelete={deleteTask} onTaskOpen={openTaskHub} onViewProfile={openProfile} manualOrder={sortBy === 'none'} wipLimits={wipLimits} onWipLimitChange={saveWipLimit} /></section>
+        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskReorder={reorderTask} onTaskDelete={deleteTask} onTaskOpen={openTaskHub} onViewProfile={openProfile} manualOrder={sortBy === 'none'} wipLimits={wipLimits} onWipLimitChange={saveWipLimit} workspaceId={workspaceId} /></section>
         {nextCursor && <div className="load-more-wrap"><button type="button" className="button button-quiet" onClick={() => loadTasks(true, nextCursor)}>Load more tasks ({tasks.length} of {taskTotal})</button></div>}
         <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
       </section>

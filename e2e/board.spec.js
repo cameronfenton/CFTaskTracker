@@ -36,6 +36,15 @@ async function signInForTest(page) {
     for (const title of ['Zeta', 'Mid', 'Alpha']) {
       await send('/api/tasks', { title: `${prefix} ${title}`, description: 'Ordering fixture', status: 'Backlog', priority: 'Medium' }, workspaceId);
     }
+    // Reset WIP limits: an interrupted earlier run can leave one behind, and
+    // the WIP/collapse tests assert exact chip text ("3", not "3 / 2"). The
+    // endpoint only touches keys present in the payload (null clears a
+    // column), so every status must be listed explicitly.
+    const statuses = ['Backlog', 'Waiting for Development', 'In Progress', 'On Hold', 'Done Complete', 'Done Cancelled'];
+    await fetch(`${base}/api/wip-limits`, {
+      method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-Workspace-ID': String(workspaceId) },
+      body: JSON.stringify({ limits: Object.fromEntries(statuses.map((status) => [status, null])) }),
+    });
   }, { account: testAccount, prefix: ORDER_PREFIX });
   await page.goto('/');
   await page.waitForSelector('[data-testid="task-board"]');
@@ -183,4 +192,31 @@ test('sets a WIP limit per column and warns when the column is over it', async (
   await freshInput.press('Enter');
   await expect(freshChip).toHaveText('3');
   await expect(freshChip).not.toHaveClass(/is-over-limit/);
+});
+
+test('collapses a column into a strip and remembers the choice', async ({ page }) => {
+  const firstColumn = () => page.locator('[data-testid="kanban-column"]').nth(0);
+  const toggle = firstColumn().locator('[data-testid="column-collapse"]');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+  await toggle.click();
+  await expect(firstColumn()).toHaveClass(/is-collapsed/);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  // The task list is hidden while collapsed, but the chip keeps the count.
+  await expect(firstColumn().locator('[data-testid="task-card"]')).toHaveCount(0);
+  await expect(firstColumn().locator('[data-testid="column-count"]')).toHaveText('3');
+
+  // Clicking the chip on a collapsed strip expands the column again.
+  await firstColumn().locator('[data-testid="column-count"]').click();
+  await expect(firstColumn()).not.toHaveClass(/is-collapsed/);
+  await expect(firstColumn().locator('[data-testid="task-card"]')).toHaveCount(3);
+
+  // The collapsed set persists across a reload (localStorage, per workspace).
+  await toggle.click();
+  await page.reload();
+  await page.waitForSelector('[data-testid="task-board"]');
+  await expect(page.locator('[data-testid="kanban-column"]').nth(0)).toHaveClass(/is-collapsed/);
+
+  // Leave the shared workspace as it was found.
+  await page.locator('[data-testid="column-collapse"]').first().click();
 });
