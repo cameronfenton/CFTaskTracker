@@ -82,6 +82,8 @@ export default function App() {
   const [workspaceError, setWorkspaceError] = useState('');
   const [sprints, setSprints] = useState([]);
   const [sprintFilter, setSprintFilter] = useState('');
+  // WIP limits per board column: { "<status>": n }. Absent status = no limit.
+  const [wipLimits, setWipLimits] = useState({});
   const [showSprints, setShowSprints] = useState(false);
   const [projects, setProjects] = useState([]);
   const [showProjectForm, setShowProjectForm] = useState(false);
@@ -227,6 +229,28 @@ export default function App() {
     }
   }, [workspaceId]);
 
+  const loadWipLimits = useCallback(async () => {
+    if (!workspaceId) return;
+    try {
+      const data = await apiFetch('/api/wip-limits', { workspaceId });
+      setWipLimits(data?.limits || {});
+    } catch { /* Limits are best-effort; the board works without them. */ }
+  }, [workspaceId]);
+
+  // The PUT endpoint replaces the whole set, so the edited column's value is
+  // merged into the current map (null clears that column's limit).
+  const saveWipLimit = useCallback(async (status, limit) => {
+    try {
+      const data = await apiFetch('/api/wip-limits', {
+        workspaceId, method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limits: { ...wipLimits, [status]: limit } }),
+      });
+      setWipLimits(data?.limits || {});
+    } catch (error) {
+      notify(error.message || 'Could not save the WIP limit.', 'error');
+    }
+  }, [workspaceId, wipLimits, notify]);
+
   useEffect(() => {
     if (authStatus !== 'signedIn' || !workspaceId) return undefined;
     try { localStorage.setItem('cf-active-workspace', String(workspaceId)); } catch { /* Storage may be unavailable. */ }
@@ -237,14 +261,16 @@ export default function App() {
     setProjects([]);
     setSprints([]);
     setSprintFilter('');
+    setWipLimits({});
     loadTasks(false);
     loadProjects();
     loadSprints();
+    loadWipLimits();
     apiFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/members`, { workspaceId }).then((data) => {
       setMembers(Array.isArray(data?.members) ? data.members : []);
     }).catch(() => setMembers([]));
     return () => { loadSequence.current += 1; };
-  }, [authStatus, workspaceId, loadTasks, loadProjects, loadSprints]);
+  }, [authStatus, workspaceId, loadTasks, loadProjects, loadSprints, loadWipLimits]);
 
   const visibleTasks = useMemo(() => {
     const search = query.trim().toLowerCase();
@@ -551,7 +577,7 @@ export default function App() {
           {(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
         </section>
 
-        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskReorder={reorderTask} onTaskDelete={deleteTask} onTaskOpen={openTaskHub} onViewProfile={openProfile} manualOrder={sortBy === 'none'} /></section>
+        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskReorder={reorderTask} onTaskDelete={deleteTask} onTaskOpen={openTaskHub} onViewProfile={openProfile} manualOrder={sortBy === 'none'} wipLimits={wipLimits} onWipLimitChange={saveWipLimit} /></section>
         {nextCursor && <div className="load-more-wrap"><button type="button" className="button button-quiet" onClick={() => loadTasks(true, nextCursor)}>Load more tasks ({tasks.length} of {taskTotal})</button></div>}
         <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
       </section>

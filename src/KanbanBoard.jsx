@@ -1,6 +1,10 @@
 import { useRef, useState } from 'react';
 import TaskCard from './TaskCard';
 
+// WIP limits are whole numbers in this range; blank clears the column's limit.
+const WIP_LIMIT_MIN = 1;
+const WIP_LIMIT_MAX = 99;
+
 const columns = [
   { title: 'Backlog', status: 'Backlog', marker: '01' },
   { title: 'Waiting for Development', status: 'Waiting for Development', marker: '02' },
@@ -16,7 +20,7 @@ const TOUCH_SCROLL_CANCEL_PX = 10;
 // Everything that must stay clickable/tappable instead of starting a drag.
 const INTERACTIVE_SELECTOR = 'button, a, select, input, textarea, label, [role="button"], [contenteditable="true"]';
 
-export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, onTaskDelete, onTaskOpen, onViewProfile, manualOrder = false }) {
+export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, onTaskDelete, onTaskOpen, onViewProfile, manualOrder = false, wipLimits = {}, onWipLimitChange }) {
   const [dropTarget, setDropTarget] = useState('');
   const [landedTaskId, setLandedTaskId] = useState(null);
   // Where the dragged card would land: { status, insertIndex, beforeId }.
@@ -26,6 +30,39 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, o
   const [dropHint, setDropHint] = useState(null);
   const [dragInfo, setDragInfo] = useState(null);
   const pointerDrag = useRef(null);
+  // Inline WIP-limit editor: the status whose limit chip is being edited, plus
+  // the draft text. Enter/blur commits, Escape cancels; an empty draft clears
+  // the column's limit.
+  const [limitEditor, setLimitEditor] = useState(null);
+  const [limitDraft, setLimitDraft] = useState('');
+  // Escape cancels; the input unmounts right after, so the blur that follows
+  // must not commit the draft.
+  const limitCancel = useRef(false);
+
+  const openLimitEditor = (status) => {
+    limitCancel.current = false;
+    setLimitDraft(wipLimits[status] != null ? String(wipLimits[status]) : '');
+    setLimitEditor(status);
+  };
+
+  const cancelLimitEditor = () => {
+    limitCancel.current = true;
+    setLimitEditor(null);
+  };
+
+  const commitLimit = (status) => {
+    if (limitEditor !== status) return;
+    if (limitCancel.current) { limitCancel.current = false; return; }
+    const raw = limitDraft.trim();
+    if (raw !== '') {
+      const value = Number(raw);
+      // Invalid drafts keep the editor open (the placeholder states the range)
+      // instead of silently discarding what was typed.
+      if (!Number.isInteger(value) || value < WIP_LIMIT_MIN || value > WIP_LIMIT_MAX) return;
+    }
+    setLimitEditor(null);
+    onWipLimitChange?.(status, raw === '' ? null : Number(raw));
+  };
 
   // Manual (default) order respects the persisted rank; sorted views keep the
   // sort order and disable in-column reordering.
@@ -244,6 +281,9 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, o
       {columns.map((column) => {
         const columnTasks = sortColumnTasks(tasks.filter((task) => task.status === column.status));
         const hintActive = Boolean(dragInfo) && dropHint?.status === column.status;
+        const limit = wipLimits[column.status] ?? null;
+        const overLimit = limit != null && columnTasks.length > limit;
+        const editingLimit = limitEditor === column.status;
         const listItems = [];
         let nonDraggedCount = 0;
         columnTasks.forEach((task, index) => {
@@ -281,7 +321,38 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, o
           >
             <header className="column-header" data-testid="kanban-column-header">
               <div className="column-title"><span className="column-marker">{column.marker}</span><h2>{column.title}</h2></div>
-              <span className="column-count">{columnTasks.length}</span>
+              {editingLimit ? (
+                <input
+                  className="column-limit-input"
+                  data-testid="wip-limit-input"
+                  type="number"
+                  min={WIP_LIMIT_MIN}
+                  max={WIP_LIMIT_MAX}
+                  step="1"
+                  value={limitDraft}
+                  placeholder="1–99"
+                  aria-label={`WIP limit for ${column.title}`}
+                  // biome-ignore lint/a11y/noAutofocus: the editor only mounts from an explicit click on the count chip, so the focus is user-initiated.
+                  autoFocus
+                  onChange={(event) => setLimitDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') { event.preventDefault(); commitLimit(column.status); }
+                    if (event.key === 'Escape') { event.preventDefault(); cancelLimitEditor(); }
+                  }}
+                  onBlur={() => commitLimit(column.status)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className={`column-count ${overLimit ? 'is-over-limit' : ''} ${limit != null ? 'has-limit' : ''}`}
+                  data-testid="column-count"
+                  title={limit != null ? `WIP limit: ${limit}. Click to edit.` : 'No WIP limit. Click to set one.'}
+                  aria-label={`${column.title}: ${columnTasks.length} tasks${limit != null ? `, WIP limit ${limit}${overLimit ? ', over limit' : ''}` : ''}. Edit WIP limit.`}
+                  onClick={() => openLimitEditor(column.status)}
+                >
+                  {limit != null ? `${columnTasks.length} / ${limit}` : columnTasks.length}
+                </button>
+              )}
             </header>
             <ul className="column-task-list">
               {listItems.length ? listItems : <li className="column-empty" data-testid="column-empty">Nothing here yet</li>}

@@ -26,7 +26,10 @@ async function signInForTest(page) {
     const tasksResponse = await fetch(`${base}/api/tasks?limit=200`, { credentials: 'include', headers });
     const tasks = await tasksResponse.json();
     for (const task of tasks.items || []) {
-      if (task.title.startsWith(prefix)) {
+      // Remove this suite's fixtures AND the layout suite's leftover starter
+      // tasks (it seeds one whenever the Backlog is empty and never cleans
+      // them up) — both would break the exact Backlog contents asserted here.
+      if (task.title.startsWith(prefix) || task.title.startsWith('E2E starter task')) {
         await fetch(`${base}/api/tasks/${task.id}`, { method: 'DELETE', credentials: 'include', headers });
       }
     }
@@ -150,4 +153,34 @@ test('sorted views keep their sort order and ignore in-column drags', async ({ p
   // Back to the default view: the untouched manual order shows through.
   await page.locator('.sort-select').selectOption('none');
   expect(await fixtureOrder(page)).toEqual(['Zeta', 'Mid', 'Alpha']);
+});
+
+test('sets a WIP limit per column and warns when the column is over it', async ({ page }) => {
+  const backlog = page.locator('[data-testid="kanban-column"]').nth(0);
+  const chip = backlog.locator('[data-testid="column-count"]');
+  // The fixture seeds Zeta/Mid/Alpha into the Backlog.
+  await expect(chip).toHaveText('3');
+
+  // Clicking the chip opens the inline editor; 2 makes the column over-limit.
+  await chip.click();
+  const input = backlog.locator('[data-testid="wip-limit-input"]');
+  await input.fill('2');
+  await input.press('Enter');
+  await expect(chip).toHaveText('3 / 2');
+  await expect(chip).toHaveClass(/is-over-limit/);
+
+  // The limit persists across a reload.
+  await page.reload();
+  await page.waitForSelector('[data-testid="task-board"]');
+  await expect(page.locator('[data-testid="kanban-column"]').nth(0).locator('[data-testid="column-count"]')).toHaveText('3 / 2');
+
+  // Clearing it (empty draft) removes both the chip value and the warning, so
+  // the shared test workspace is left as it was found.
+  const freshChip = page.locator('[data-testid="kanban-column"]').nth(0).locator('[data-testid="column-count"]');
+  await freshChip.click();
+  const freshInput = page.locator('[data-testid="kanban-column"]').nth(0).locator('[data-testid="wip-limit-input"]');
+  await freshInput.fill('');
+  await freshInput.press('Enter');
+  await expect(freshChip).toHaveText('3');
+  await expect(freshChip).not.toHaveClass(/is-over-limit/);
 });

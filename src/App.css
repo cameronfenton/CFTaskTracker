@@ -51,6 +51,10 @@
 .app-shell.theme-dark .column-title h2 { color: #dce2f0; }
 .app-shell.theme-dark .column-marker { color: var(--accent); background: #123c43; }
 .app-shell.theme-dark .column-count { color: #c1d4d8; background: #173543; }
+.app-shell.theme-dark .column-count:hover { color: var(--accent); background: #123c43; }
+.app-shell.theme-dark .column-count.has-limit { color: #7fe3da; background: #123c43; }
+.app-shell.theme-dark .column-count.is-over-limit, .app-shell.theme-dark .column-count.is-over-limit:hover { color: #ff9aa2; background: #47232b; }
+.app-shell.theme-dark .column-limit-input { border-color: #2c4a5a; color: #dce2f0; background: #0e2836; }
 .app-shell.theme-dark .column-empty { color: #9bb9c2; border-color: var(--empty-line); }
 .app-shell.theme-dark .task-card { border-color: var(--card-line); background: #102b39; box-shadow: 0 3px 10px rgba(0, 0, 0, .18); }
 .app-shell.theme-dark .task-card:hover { border-color: #3c9996; box-shadow: 0 9px 18px rgba(0, 0, 0, .28); }
@@ -311,7 +315,14 @@ h1 { margin-bottom: 8px; font: 800 clamp(27px, 3vw, 35px)/1.2 'Manrope', sans-se
 .column-title { display: flex; align-items: center; min-width: 0; gap: 8px; }
 .column-title h2 { overflow: hidden; margin: 0; color: #404b61; font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .column-marker { display: grid; width: 25px; height: 25px; flex: 0 0 25px; place-items: center; border-radius: 8px; color: var(--accent); background: #d7ebe6; font-size: 9px; font-weight: 700; }
-.column-count { display: grid; min-width: 22px; height: 22px; place-items: center; padding: 0 6px; border-radius: 7px; color: #798398; background: #e3e7ef; font-size: 10px; font-weight: 700; }
+/* The count chip doubles as the WIP-limit button: plain count, "count / limit"
+   when a limit is set, and a red warning state when the column is over it. */
+.column-count { display: grid; min-width: 22px; height: 22px; place-items: center; padding: 0 6px; border: 0; border-radius: 7px; color: #798398; background: #e3e7ef; font-family: inherit; font-size: 10px; font-weight: 700; cursor: pointer; }
+.column-count:hover { color: var(--accent); background: var(--accent-soft); }
+.column-count.has-limit { color: #0d6e6b; background: #d7ebe6; }
+.column-count.is-over-limit, .column-count.is-over-limit:hover { color: #c64f5b; background: #ffe0e4; }
+.column-limit-input { width: 62px; height: 22px; padding: 0 6px; border: 1px solid #c8d0de; border-radius: 7px; color: #404b61; background: #fff; font-family: inherit; font-size: 10px; font-weight: 700; }
+.column-limit-input:focus { border-color: var(--accent); outline: none; }
 .column-task-list { display: flex; flex-direction: column; gap: 9px; margin: 0; padding: 0; list-style: none; }
 .column-empty { padding: 18px 8px; border: 1px dashed #d6dbe6; border-radius: 10px; color: #9aa2b1; font-size: 11px; text-align: center; }
 /* Drop-position marker rendered among the cards while dragging in manual

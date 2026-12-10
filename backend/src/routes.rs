@@ -2653,16 +2653,18 @@ async fn reorder_task(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WipLimitsInput {
-    limits: HashMap<String, Option<i64>>,
+    // i32 to match the column_limits.wip_limit INTEGER (INT4) column — sqlx
+    // cannot decode INT4 into i64.
+    limits: HashMap<String, Option<i32>>,
 }
 
 /// Validates the whole WIP-limits set before anything is written: every key
 /// must be a known task status and every non-null limit a whole number in
 /// 1..=99. Returns (status, limit) pairs in a stable (sorted) order.
 fn validated_wip_limits(
-    limits: &HashMap<String, Option<i64>>,
-) -> Result<Vec<(String, Option<i64>)>, ApiError> {
-    let mut pairs: Vec<(String, Option<i64>)> = limits
+    limits: &HashMap<String, Option<i32>>,
+) -> Result<Vec<(String, Option<i32>)>, ApiError> {
+    let mut pairs: Vec<(String, Option<i32>)> = limits
         .iter()
         .map(|(status, limit)| (status.clone(), *limit))
         .collect();
@@ -2685,8 +2687,8 @@ fn validated_wip_limits(
 async fn fetch_wip_limits(
     pool: &PgPool,
     workspace_id: i64,
-) -> Result<HashMap<String, i64>, ApiError> {
-    let rows: Vec<(String, i64)> =
+) -> Result<HashMap<String, i32>, ApiError> {
+    let rows: Vec<(String, i32)> =
         sqlx::query_as("SELECT status, wip_limit FROM column_limits WHERE workspace_id = $1")
             .bind(workspace_id)
             .fetch_all(pool)
