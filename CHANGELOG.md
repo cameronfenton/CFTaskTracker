@@ -4,6 +4,7 @@ User-facing changes are recorded here. This project follows Semantic Versioning:
 
 ## [Unreleased]
 
+- Manual board ordering: drag a task card to any position inside its column (or into another column) and the board keeps that order. A thin accent indicator shows exactly where the card will land while you drag; drops inside a column re-rank cards (`PUT /api/tasks/{id}/position` with `status`/`beforeId`), cross-column drops move the task and log the status change to its activity feed, and new tasks join the end of their column. Task responses now include `rank`; the board honors manual order whenever the sort dropdown is set to "Sort: Default" (sorted views keep their sort order and still support cross-column drops).
 - Richer comments: the comment box now supports a safe markdown subset — **bold**, `code`, [text](https://example.com) links (http/https only), and line breaks — rendered as escaped React nodes (no HTML injection). Typing `@` opens an autocomplete dropdown of workspace members (matched on display-name words and email handles — the same tokens the mention-notification matcher uses) with arrow-key + Enter/Tab or click selection; inserted mentions render as chips in posted comments, and clicking a chip opens that member's profile viewer. A Preview toggle shows how the draft will render before posting.
 
 ## [0.4.0] - 2026-12-09
