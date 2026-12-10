@@ -74,9 +74,25 @@ Attachment bytes live on the API host's disk under `ATTACHMENTS_DIR` (default `a
 - Back up `ATTACHMENTS_DIR` alongside the database — a database-only backup loses every attachment.
 - Do not run multiple API replicas against separate local disks; attachments would be invisible across instances. Use a shared volume or keep a single instance until object storage replaces the local directory.
 
+## Profile photos (avatars)
+
+Avatar bytes live on the API host's disk under `AVATARS_DIR` (default `avatars/`, relative to the API's working directory); PostgreSQL stores only the stored filename and content type. Uploads are magic-byte verified (PNG, JPEG, WebP, GIF) and capped by `AVATAR_MAX_BYTES` (default 2 MiB). The same two deployment consequences as attachments apply:
+
+- Back up `AVATARS_DIR` alongside the database and `ATTACHMENTS_DIR` — a database-only backup loses every profile photo.
+- Do not run multiple API replicas against separate local disks; use a shared volume or keep a single instance.
+
+Replacing or deleting a photo removes the previous file, but rows deleted by other means (for example a manual `DELETE FROM users`) will not, so reconcile the directory against the database if you ever edit it directly:
+
+```bash
+# Filenames on disk that no user row references.
+comm -23 <(ls avatars/ | sort) <(docker exec cftasktracker-postgres-1 psql -U cftasktracker -d cftasktracker -Atc "SELECT avatar_stored_name FROM users WHERE avatar_stored_name IS NOT NULL" | sort)
+```
+
+Served avatars are authenticated by session cookie, so `<img>` tags work without a token, and responses carry `Cache-Control: private, max-age=3600`. The URL is stable, so the frontend appends a `?v=<nonce>` query parameter after every upload/replace/remove to bypass that cache.
+
 ## Before increasing traffic
 
-- Enable scheduled, off-host PostgreSQL backups (and `ATTACHMENTS_DIR` backups) and verify a restore before storing important data.
+- Enable scheduled, off-host PostgreSQL backups (and `ATTACHMENTS_DIR` / `AVATARS_DIR` backups) and verify a restore before storing important data.
 - Apply schema changes through new, forward-only SQLx migrations and review migration behavior before production rollout.
 - Replace the process-local rate limiter with a shared one (e.g. Redis) before running multiple API instances.
 - Keep API and frontend origins in deployment settings, never in committed secrets.
