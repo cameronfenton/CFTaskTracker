@@ -636,7 +636,12 @@ export default function App() {
       {showWorkspaceForm && <ModalBackdrop onClose={() => setShowWorkspaceForm(false)}><form className="task-form-modal workspace-create-modal" onSubmit={createWorkspace}><h2>Create a workspace</h2><label>Workspace name<input required minLength="2" maxLength="80" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Studio North" /></label>{workspaceError && <p role="alert">{workspaceError}</p>}<button type="submit">Create workspace</button><button type="button" onClick={() => setShowWorkspaceForm(false)}>Cancel</button></form></ModalBackdrop>}
       {showProjectForm && <ModalBackdrop onClose={() => setShowProjectForm(false)}><form className="task-form-modal workspace-create-modal" data-testid="project-form-modal" onSubmit={submitProjectForm}><h2>{projectFormId ? 'Edit project' : 'Create a project'}</h2><label>Project name<input data-testid="project-name-input" required minLength="2" maxLength="80" value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Studio North" /></label><label>Description<input maxLength="2000" value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} placeholder="What is this project about?" /></label>{projectError && <p role="alert">{projectError}</p>}<button type="submit" data-testid="project-submit-button">{projectFormId ? 'Save project' : 'Create project'}</button><button type="button" onClick={() => setShowProjectForm(false)}>Cancel</button></form></ModalBackdrop>}
       {viewProfile && <ModalBackdrop onClose={() => setViewProfile(null)}><ProfileViewer userId={viewProfile.id} name={viewProfile.name} avatarUrl={viewProfile.avatarUrl} apiRequest={apiFetch} onClose={() => setViewProfile(null)} /></ModalBackdrop>}
-      {toast && <div className={`toast toast-${toast.type}`} data-testid="toast" role="status" aria-live="polite">{toast.message}</div>}
+      {/* The live region stays mounted so screen readers announce toasts that
+          appear inside it; a region created at the same moment as its content
+          is often skipped. */}
+      <div className="toast-region" role="status" aria-live="polite" aria-atomic="true">
+        {toast && <div className={`toast toast-${toast.type}`} data-testid="toast">{toast.message}</div>}
+      </div>
     </main>
   );
 }
