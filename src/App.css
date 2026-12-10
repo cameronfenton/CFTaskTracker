@@ -314,6 +314,9 @@ h1 { margin-bottom: 8px; font: 800 clamp(27px, 3vw, 35px)/1.2 'Manrope', sans-se
 .column-count { display: grid; min-width: 22px; height: 22px; place-items: center; padding: 0 6px; border-radius: 7px; color: #798398; background: #e3e7ef; font-size: 10px; font-weight: 700; }
 .column-task-list { display: flex; flex-direction: column; gap: 9px; margin: 0; padding: 0; list-style: none; }
 .column-empty { padding: 18px 8px; border: 1px dashed #d6dbe6; border-radius: 10px; color: #9aa2b1; font-size: 11px; text-align: center; }
+/* Drop-position marker rendered among the cards while dragging in manual
+   order; the theme variables flip it for dark mode automatically. */
+.drop-indicator { height: 3px; margin: -2px 2px; border-radius: 999px; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .task-card { position: relative; padding: 13px; border: 1px solid #e9ebf1; border-radius: 11px; background: var(--surface); box-shadow: 0 3px 10px rgba(33, 44, 71, .035); transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; cursor: grab; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .task-card.is-dragging { opacity: .4; cursor: grabbing; border-style: dashed; background: transparent; box-shadow: none; }
 .task-card.is-dragging:hover { transform: none; }

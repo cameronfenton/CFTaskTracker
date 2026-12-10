@@ -16,10 +16,22 @@ const TOUCH_SCROLL_CANCEL_PX = 10;
 // Everything that must stay clickable/tappable instead of starting a drag.
 const INTERACTIVE_SELECTOR = 'button, a, select, input, textarea, label, [role="button"], [contenteditable="true"]';
 
-export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, onTaskOpen, onViewProfile }) {
+export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskReorder, onTaskDelete, onTaskOpen, onViewProfile, manualOrder = false }) {
   const [dropTarget, setDropTarget] = useState('');
   const [landedTaskId, setLandedTaskId] = useState(null);
+  // Where the dragged card would land: { status, insertIndex, beforeId }.
+  // insertIndex counts the column's NON-dragged cards (the dragged card stays
+  // mounted as the dashed placeholder); beforeId is the DOM id of the card the
+  // drop lands directly above (null = end of column).
+  const [dropHint, setDropHint] = useState(null);
+  const [dragInfo, setDragInfo] = useState(null);
   const pointerDrag = useRef(null);
+
+  // Manual (default) order respects the persisted rank; sorted views keep the
+  // sort order and disable in-column reordering.
+  const sortColumnTasks = (list) => (manualOrder
+    ? [...list].sort((a, b) => ((a.rank ?? 0) - (b.rank ?? 0)) || ((a.id ?? 0) - (b.id ?? 0)))
+    : list);
 
   // Floating clone that follows the pointer while dragging; the original card
   // stays in place as a dashed placeholder slot.
@@ -50,6 +62,7 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
     }
     drag.el.classList.add('is-dragging');
     createGhost(drag);
+    setDragInfo({ taskId: drag.task.id });
     if (drag.pointerType === 'touch') {
       // Block page scrolling once the drag has genuinely started.
       drag.blockScroll = (event) => event.preventDefault();
@@ -96,6 +109,23 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
     // Mouse/pen: activation happens in the move handler once the threshold is passed.
   };
 
+  // Compute the drop position inside a column: the first NON-dragged card whose
+  // vertical midpoint sits below the pointer wins (drop lands above it); past
+  // the last midpoint the card appends to the end.
+  const computeDropHint = (drag, column, clientY) => {
+    const list = column.querySelector('.column-task-list');
+    if (!list) return null;
+    const cards = [...list.querySelectorAll('[data-testid="task-card"]')]
+      .filter((el) => el.getAttribute('data-task-id') !== String(drag.task.id));
+    for (let index = 0; index < cards.length; index += 1) {
+      const rect = cards[index].getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) {
+        return { insertIndex: index, beforeId: cards[index].getAttribute('data-task-id') };
+      }
+    }
+    return { insertIndex: cards.length, beforeId: null };
+  };
+
   const handlePointerDragMove = (event) => {
     const drag = pointerDrag.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
@@ -119,9 +149,20 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
       drag.tilt += (targetTilt - drag.tilt) * 0.3;
       drag.ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${drag.tilt.toFixed(2)}deg) scale(1.02)`;
     }
-    const column = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-testid-column]');
+    const column = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-testid="kanban-column"]');
     const status = column?.getAttribute('data-testid-column') || '';
     setDropTarget((current) => current === status ? current : status);
+    if (drag.active && column && status && manualOrder) {
+      const hint = computeDropHint(drag, column, event.clientY);
+      setDropHint((current) => {
+        if (!hint) return current ? null : current;
+        const next = { status, ...hint };
+        if (current && current.status === next.status && current.insertIndex === next.insertIndex && current.beforeId === next.beforeId) return current;
+        return next;
+      });
+    } else if (dropHint) {
+      setDropHint(null);
+    }
   };
 
   const handlePointerDragEnd = (event) => {
@@ -130,12 +171,33 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
     const ghost = drag.ghost;
     drag.ghost = null; // clearDrag must not yank the ghost mid-animation
     let moved = false;
+    let position = null;
     if (drag.active) {
-      const column = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-testid-column]');
+      const column = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-testid="kanban-column"]');
       const status = column?.getAttribute('data-testid-column');
-      if (status && status !== drag.task.status) {
-        moved = true;
-        onTaskUpdate?.({ ...drag.task, status });
+      if (status) {
+        const hint = manualOrder ? computeDropHint(drag, column, event.clientY) : null;
+        const beforeId = hint?.beforeId ? Number(hint.beforeId) : null;
+        if (status !== drag.task.status) {
+          // Cross-column drop: the position endpoint moves status + rank. In
+          // sorted views there is no meaningful in-column position, so the card
+          // joins the end of the target column.
+          moved = true;
+          position = { status, beforeId: manualOrder ? beforeId : null };
+        } else if (manualOrder) {
+          // Same-column drop: only a real move if the card lands somewhere other
+          // than its current slot (directly above the card that follows it, or
+          // already at the end).
+          const columnTasks = sortColumnTasks(tasks.filter((task) => task.status === status));
+          const index = columnTasks.findIndex((task) => task.id === drag.task.id);
+          const nextTask = index >= 0 ? columnTasks[index + 1] : null;
+          const nextId = nextTask ? nextTask.id : null;
+          const noOp = beforeId === nextId || (beforeId == null && nextId == null);
+          if (!noOp) {
+            moved = true;
+            position = { status, beforeId };
+          }
+        }
       }
     }
     // A pointer interaction that never activated a drag (mouse/pen moved under
@@ -145,11 +207,14 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
     const wasClick = !drag.active;
     clearDrag(drag);
     setDropTarget('');
+    setDropHint(null);
+    setDragInfo(null);
     if (wasClick) onTaskOpen?.(drag.task);
+    if (moved && position) onTaskReorder?.(drag.task, position);
     if (!ghost) return;
     if (moved) {
       // Fade the ghost out where it was dropped; the real card lands in the
-      // new column with a short settle animation (landedTaskId).
+      // new column (or new slot) with a short settle animation (landedTaskId).
       ghost.style.transition = 'opacity .16s ease, transform .16s ease';
       ghost.style.opacity = '0';
       ghost.style.transform += ' scale(.92)';
@@ -157,7 +222,7 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
       setLandedTaskId(drag.task.id);
       window.setTimeout(() => setLandedTaskId((current) => (current === drag.task.id ? null : current)), 700);
     } else {
-      // Dropped on the same column (or nowhere): glide the ghost back home.
+      // Dropped in place (or nowhere): glide the ghost back home.
       ghost.style.transition = 'transform .18s ease, opacity .18s ease';
       ghost.style.transform = 'translate3d(0, 0, 0)';
       ghost.style.opacity = '0';
@@ -170,12 +235,42 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
     if (!drag || drag.pointerId !== event.pointerId) return;
     clearDrag(drag);
     setDropTarget('');
+    setDropHint(null);
+    setDragInfo(null);
   };
 
   return (
     <section className="kanban-board" data-testid="kanban-board" aria-label="Kanban board">
       {columns.map((column) => {
-        const columnTasks = tasks.filter((task) => task.status === column.status);
+        const columnTasks = sortColumnTasks(tasks.filter((task) => task.status === column.status));
+        const hintActive = Boolean(dragInfo) && dropHint?.status === column.status;
+        const listItems = [];
+        let nonDraggedCount = 0;
+        columnTasks.forEach((task, index) => {
+          const isDragged = Boolean(dragInfo) && task.id === dragInfo.taskId;
+          if (!isDragged && hintActive && nonDraggedCount === dropHint.insertIndex) {
+            listItems.push(<li key="__drop-indicator" className="drop-indicator" aria-hidden="true" data-testid="drop-indicator" />);
+          }
+          listItems.push(
+            <TaskCard
+              key={task.id || `${task.title}-${index}`}
+              task={task}
+              onTaskUpdate={onTaskUpdate}
+              onTaskDelete={onTaskDelete}
+              onTaskOpen={onTaskOpen}
+              onViewProfile={onViewProfile}
+              justMoved={landedTaskId === task.id}
+              onPointerDragStart={(event) => handlePointerDragStart(event, task)}
+              onPointerDragMove={handlePointerDragMove}
+              onPointerDragEnd={handlePointerDragEnd}
+              onPointerDragCancel={handlePointerDragCancel}
+            />,
+          );
+          if (!isDragged) nonDraggedCount += 1;
+        });
+        if (hintActive && nonDraggedCount === dropHint.insertIndex) {
+          listItems.push(<li key="__drop-indicator" className="drop-indicator" aria-hidden="true" data-testid="drop-indicator" />);
+        }
         return (
           <section
             key={column.status}
@@ -189,21 +284,7 @@ export default function KanbanBoard({ tasks = [], onTaskUpdate, onTaskDelete, on
               <span className="column-count">{columnTasks.length}</span>
             </header>
             <ul className="column-task-list">
-              {columnTasks.length ? columnTasks.map((task, index) => (
-                <TaskCard
-                  key={task.id || `${task.title}-${index}`}
-                  task={task}
-                  onTaskUpdate={onTaskUpdate}
-                  onTaskDelete={onTaskDelete}
-                  onTaskOpen={onTaskOpen}
-                  onViewProfile={onViewProfile}
-                  justMoved={landedTaskId === task.id}
-                  onPointerDragStart={(event) => handlePointerDragStart(event, task)}
-                  onPointerDragMove={handlePointerDragMove}
-                  onPointerDragEnd={handlePointerDragEnd}
-                  onPointerDragCancel={handlePointerDragCancel}
-                />
-              )) : <li className="column-empty" data-testid="column-empty">Nothing here yet</li>}
+              {listItems.length ? listItems : <li className="column-empty" data-testid="column-empty">Nothing here yet</li>}
             </ul>
           </section>
         );

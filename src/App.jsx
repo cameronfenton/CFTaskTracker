@@ -308,6 +308,33 @@ export default function App() {
     }
   };
 
+  // Drag-to-reorder on the board: `beforeId` is the card the dragged task lands
+  // directly above (null = end of the target column). Optimistic — the moved
+  // task and the whole target column get fresh ranks in state immediately; a
+  // failed request restores the pre-drag snapshot.
+  const reorderTask = async (task, { status, beforeId }) => {
+    const previousTasks = tasks;
+    setTasks((current) => {
+      const column = current.filter((item) => item.status === status && item.id !== task.id);
+      let index = column.length;
+      if (beforeId != null) {
+        const position = column.findIndex((item) => item.id === beforeId);
+        if (position >= 0) index = position;
+      }
+      column.splice(index, 0, { ...task, status });
+      const rankById = new Map(column.map((item, position) => [item.id, position + 1]));
+      return current.map((item) => (rankById.has(item.id) ? { ...item, status, rank: rankById.get(item.id) } : item));
+    });
+    try {
+      await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/position`, {
+        workspaceId, method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status, beforeId: beforeId ?? null }),
+      });
+    } catch (error) {
+      setTasks(previousTasks);
+      notify(error.message || 'Could not move task.', 'error');
+    }
+  };
+
   const deleteTask = async (task) => {
     setTasks((current) => current.filter((item) => item.id !== task.id));
     setTaskTotal((count) => Math.max(0, count - 1));
@@ -524,7 +551,7 @@ export default function App() {
           {(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
         </section>
 
-        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskDelete={deleteTask} onTaskOpen={openTaskHub} onViewProfile={openProfile} /></section>
+        <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskReorder={reorderTask} onTaskDelete={deleteTask} onTaskOpen={openTaskHub} onViewProfile={openProfile} manualOrder={sortBy === 'none'} /></section>
         {nextCursor && <div className="load-more-wrap"><button type="button" className="button button-quiet" onClick={() => loadTasks(true, nextCursor)}>Load more tasks ({tasks.length} of {taskTotal})</button></div>}
         <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
       </section>
