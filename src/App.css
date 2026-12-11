@@ -781,7 +781,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .app-shell.theme-dark .view-switch button:hover { color: var(--accent); background: #11323d; }
 .app-shell.theme-dark .view-switch button.is-active { color: var(--accent); background: #123640; box-shadow: none; }
 .my-work-view { display: flex; flex-direction: column; gap: 16px; }
-.mywork-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.mywork-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .mywork-tile { display: flex; flex-direction: column; gap: 3px; padding: 12px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
 .mywork-tile strong { color: var(--title-color); font: 800 22px/1.2 'Manrope', sans-serif; letter-spacing: -.03em; }
 .mywork-tile span { color: var(--muted); font-size: 11px; font-weight: 600; }
@@ -811,7 +811,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .view-switch { width: 100%; }
   .view-switch button { flex: 1; }
   .my-work-view { gap: 12px; }
-  .mywork-summary { gap: 8px; }
+  .mywork-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .mywork-tile { padding: 10px 11px; }
   .mywork-tile strong { font-size: 18px; }
   .mywork-tile span { font-size: 10px; }
@@ -896,6 +896,32 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid var(--line); bo
 .theme-dark .dependency-picker { background-color: var(--input-surface); box-shadow: 0 8px 22px rgba(0, 0, 0, .45); }
 .dependency-picker li { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border-radius: 7px; cursor: pointer; font-size: 12px; }
 .dependency-picker li.is-active, .dependency-picker li:hover { background: var(--accent-soft); }
+/* Phase 13: time tracking — ⏱ chip on board cards + the task-hub Time
+   section (total, entry rows, log-time form). */
+.time-chip { display: inline-flex; align-items: center; gap: 3px; min-height: 22px; padding: 0 8px; border-radius: 6px; color: #46618f; background: #e7eefb; font-size: 10px; font-weight: 700; }
+.theme-dark .time-chip { color: #a9c0f0; background-color: #22304d; }
+.time-total { margin: 0 0 9px; color: var(--title-color); font-size: 12.5px; font-weight: 700; }
+.theme-dark .time-total { color: #dcebf0; }
+.time-entry-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.time-entry-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: #fbfcfe; font-size: 12.5px; }
+.time-entry-list li.task-details-empty { border-style: dashed; background: transparent; }
+.theme-dark .time-entry-list li { background-color: var(--input-surface); }
+.time-entry-date { flex-shrink: 0; color: var(--muted); font-size: 11px; font-weight: 600; }
+.time-entry-minutes { flex-shrink: 0; padding: 1px 8px; border-radius: 999px; color: #46618f; background: #e7eefb; font-size: 10.5px; font-weight: 700; }
+.theme-dark .time-entry-minutes { color: #a9c0f0; background-color: #22304d; }
+.time-entry-author { color: var(--ink); font-size: 11.5px; font-weight: 600; }
+.theme-dark .time-entry-author { color: #dcebf0; }
+.time-entry-note { min-width: 0; overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.time-entry-delete { margin-left: auto; }
+.time-entry-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.time-entry-form input { height: 36px; padding: 0 11px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: #fbfcfe; font-family: inherit; font-size: 12.5px; }
+.time-entry-date-input { flex-shrink: 0; }
+.time-entry-minutes-input { flex-shrink: 0; width: 110px; }
+.time-entry-note-input { flex: 1; min-width: 140px; }
+.time-entry-form button { min-height: 36px; padding: 0 13px; border: 1px solid var(--accent); border-radius: 8px; color: #fff; background: var(--accent); font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.time-entry-form button:disabled { opacity: .55; }
+.app-shell.theme-dark .time-entry-form input { color: var(--ink); border-color: var(--line); background-color: var(--input-surface); }
+.app-shell.theme-dark .time-entry-form button { color: #09202a; border-color: #ff8275; background: #ff8275; }
 /* Unified dropdown chevrons: the native select arrow sits flush against the
    right border, which reads as cramped. A custom SVG keeps ~10px of breathing
    room and follows the theme via --select-chevron. Lives at the end of the

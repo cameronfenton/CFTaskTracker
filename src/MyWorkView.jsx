@@ -1,9 +1,12 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { formatDuration } from './duration';
 
 // Personal dashboard (todo.md #6): three buckets derived entirely from the
-// already-loaded task list — assigned-to-me, overdue, recently updated. No
-// backend calls; the board's loaded page (100 tasks + "Load more") is the
-// scope, same as every other client-side view.
+// already-loaded task list — assigned-to-me, overdue, recently updated — plus
+// one backend-derived tile: "Logged this week" (Phase 13 time tracking, via
+// GET /api/me/time-entries?since=<this Monday UTC>). The board's loaded page
+// (100 tasks + "Load more") is the scope for the task buckets, same as every
+// other client-side view.
 const priorities = ['Lowest', 'Low', 'Medium', 'High', 'Highest', 'Urgent'];
 const doneStatuses = ['Done Complete', 'Done Cancelled'];
 const RECENT_LIMIT = 12;
@@ -81,8 +84,31 @@ function MyWorkSection({ title, count, emptyLabel, hint, testId, children }) {
   );
 }
 
-export default function MyWorkView({ tasks, currentUserId, onTaskOpen }) {
+// UTC Monday of the current week ('YYYY-MM-DD'). The backend compares entry
+// dates as fixed-width UTC strings, so the week boundary must be UTC too —
+// localToday() would be off by a day near midnight.
+const weekStartUtc = () => {
+  const now = new Date();
+  const offset = (now.getUTCDay() + 6) % 7; // 0 = Monday
+  return new Date(now.getTime() - offset * 86_400_000).toISOString().slice(0, 10);
+};
+
+export default function MyWorkView({ tasks, currentUserId, onTaskOpen, apiRequest, workspaceId }) {
   const today = useMemo(localToday, []);
+
+  // Phase 13: "Logged this week" tile. null = still loading or the fetch
+  // failed (the tile then shows an em dash instead of a wrong number).
+  const [weeklyMinutes, setWeeklyMinutes] = useState(null);
+  useEffect(() => {
+    if (!apiRequest || !workspaceId) return undefined;
+    let cancelled = false;
+    apiRequest(`/api/me/time-entries?since=${weekStartUtc()}`, { workspaceId })
+      .then((data) => {
+        if (!cancelled) setWeeklyMinutes(Number(data?.totalMinutes) || 0);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [apiRequest, workspaceId]);
   const mine = useMemo(() => tasks.filter((task) => task.assigneeId === currentUserId), [tasks, currentUserId]);
 
   // Urgency-first within the assigned bucket: highest priority, then earliest
@@ -106,6 +132,7 @@ export default function MyWorkView({ tasks, currentUserId, onTaskOpen }) {
     { key: 'open', label: 'Open tasks', value: assigned.length, testId: 'mywork-tile-open' },
     { key: 'progress', label: 'In progress', value: inProgress, testId: 'mywork-tile-progress' },
     { key: 'overdue', label: 'Overdue', value: overdue.length, testId: 'mywork-tile-overdue', alert: overdue.length > 0 },
+    { key: 'logged', label: 'Logged this week', value: weeklyMinutes === null ? '—' : formatDuration(weeklyMinutes), testId: 'mywork-tile-logged' },
   ];
 
   return (

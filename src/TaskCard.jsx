@@ -1,4 +1,5 @@
 import Avatar from './Avatar';
+import { formatDuration } from './duration';
 
 const statuses = ['Backlog', 'Waiting for Development', 'In Progress', 'On Hold', 'Done Complete', 'Done Cancelled'];
 const priorityClass = (priority) => String(priority || 'medium').toLowerCase().replace(/\s+/g, '-');
@@ -18,6 +19,7 @@ export default function TaskCard({ task, justMoved = false, keyboardHelpId = nul
   const subtaskCount = Number(task.subtaskCount || 0);
   const subtaskDoneCount = Number(task.subtaskDoneCount || 0);
   const subtaskPercent = subtaskCount > 0 ? Math.round((subtaskDoneCount / subtaskCount) * 100) : 0;
+  const totalMinutes = Number(task.totalMinutes || 0);
   const labels = taskLabels(task);
   const assignee = assigneeLabel(task);
   const dueDate = task.dueDate ? new Date(`${task.dueDate}T00:00:00`) : null;
@@ -48,6 +50,7 @@ export default function TaskCard({ task, justMoved = false, keyboardHelpId = nul
           <span className={`priority-badge priority-${priorityClass(priority)}`} data-testid="task-card-priority">Priority: <span>{priority}</span></span>
           {task.parentTaskId ? <span className="subtask-chip" data-testid="task-card-subtask-chip" title="This task is a subtask">↳ Subtask</span> : null}
           {blockedCount > 0 && <span className="blocked-chip is-blocked" data-testid="task-card-blocked-chip" title={`Blocked by ${blockedCount} task${blockedCount === 1 ? '' : 's'}`}><span aria-hidden="true">🔗</span> {blockedCount}</span>}
+          {totalMinutes > 0 && <span className="time-chip" data-testid="task-card-time-chip" title={`${formatDuration(totalMinutes)} logged`}><span aria-hidden="true">⏱</span> {formatDuration(totalMinutes)}</span>}
         </div>
         <div className="task-card-actions">
           <button className="icon-button task-comment-button" type="button" aria-label={`Quick comment on ${task.title || 'task'}`} data-testid="task-card-comments" onClick={() => onTaskOpen?.(task, { focusComment: true })}><span aria-hidden="true">💬</span>{commentCount > 0 && <span className="comment-count">{commentCount}</span>}</button>

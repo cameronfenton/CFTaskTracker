@@ -828,7 +828,7 @@ export default function App() {
             {nextCursor && <div className="load-more-wrap"><button type="button" className="button button-quiet" onClick={() => loadTasks(true, nextCursor)}>Load more tasks ({tasks.length} of {taskTotal})</button></div>}
           </>
         ) : (
-          <MyWorkView tasks={tasks} currentUserId={user?.id} onTaskOpen={openTaskHub} />
+          <MyWorkView tasks={tasks} currentUserId={user?.id} onTaskOpen={openTaskHub} apiRequest={apiFetch} workspaceId={workspaceId} />
         )}
         <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><button type="button" className="button button-quiet footer-shortcuts" data-testid="shortcut-help-button" title="Show keyboard shortcuts" onClick={() => setShowHelp(true)}>⌨ Shortcuts <kbd>?</kbd></button><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
       </section>

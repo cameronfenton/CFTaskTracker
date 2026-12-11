@@ -3,6 +3,7 @@ import Avatar from './Avatar';
 import AttachmentLightbox from './AttachmentLightbox';
 import renderCommentBody, { mentionCandidates } from './CommentMarkup';
 import { friendlyFetchError } from './requestError';
+import { formatDuration } from './duration';
 
 // Mirrors KanbanBoard's columns and TaskForm's option lists — the hub edits the
 // same fields the board and create-form expose, with the same validation rules.
@@ -92,6 +93,14 @@ const TaskDetailsModal = ({ task, tasks = [], workspaceId, apiRequest, apiBase, 
   const [depPickerOpen, setDepPickerOpen] = useState(false);
   const [depPickerIndex, setDepPickerIndex] = useState(0);
   const [addingDependency, setAddingDependency] = useState(false);
+  // Phase 13: time entries + the log-time form. Dates are UTC ISO strings,
+  // matching the backend's entry_date convention (defaults to today in UTC).
+  const [timeData, setTimeData] = useState({ totalMinutes: 0, entries: [] });
+  const [timeDate, setTimeDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [timeMinutes, setTimeMinutes] = useState('');
+  const [timeNote, setTimeNote] = useState('');
+  const [submittingTime, setSubmittingTime] = useState(false);
+  const [deletingTimeId, setDeletingTimeId] = useState(null);
   const [draft, setDraft] = useState('');
   // @mention autocomplete state: { query, from, to, index, candidates } — from/to
   // are the draft indices of the "@query" text being replaced on insert.
@@ -116,18 +125,20 @@ const TaskDetailsModal = ({ task, tasks = [], workspaceId, apiRequest, apiBase, 
 
   const loadDiscussion = useCallback(async () => {
     try {
-      const [commentList, activityList, subtaskList, attachmentList, dependencyList] = await Promise.all([
+      const [commentList, activityList, subtaskList, attachmentList, dependencyList, timeList] = await Promise.all([
         apiRequest(`/api/tasks/${task.id}/comments`, { workspaceId }),
         apiRequest(`/api/tasks/${task.id}/activity`, { workspaceId }),
         apiRequest(`/api/tasks/${task.id}/subtasks`, { workspaceId }),
         apiRequest(`/api/tasks/${task.id}/attachments`, { workspaceId }),
         apiRequest(`/api/tasks/${task.id}/dependencies`, { workspaceId }),
+        apiRequest(`/api/tasks/${task.id}/time-entries`, { workspaceId }),
       ]);
       setComments(commentList);
       setActivity(activityList);
       setSubtasks(subtaskList);
       setAttachments(attachmentList);
       setDependencies(dependencyList || { blockedBy: [], blocking: [] });
+      setTimeData(timeList || { totalMinutes: 0, entries: [] });
     } catch (loadError) {
       setError(loadError.message);
     }
@@ -559,6 +570,54 @@ const TaskDetailsModal = ({ task, tasks = [], workspaceId, apiRequest, apiBase, 
     }
   };
 
+  // Phase 13: log-time form. Mirrors the backend's validation (1–1440 minutes,
+  // no future dates) client-side so the common mistakes surface before a round
+  // trip; the API remains the source of truth.
+  const submitTimeEntry = async (event) => {
+    event.preventDefault();
+    if (submittingTime) return;
+    const minutes = Number(timeMinutes);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+      setError('Minutes must be between 1 and 1440 (one full day).');
+      return;
+    }
+    setSubmittingTime(true);
+    try {
+      await apiRequest(`/api/tasks/${task.id}/time-entries`, {
+        method: 'POST',
+        workspaceId,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ minutes, entryDate: timeDate || null, note: timeNote.trim() || null }),
+      });
+      setTimeMinutes('');
+      setTimeNote('');
+      setTimeDate(new Date().toISOString().slice(0, 10));
+      setError('');
+      await loadDiscussion();
+    } catch (timeError) {
+      setError(timeError.message);
+    } finally {
+      setSubmittingTime(false);
+    }
+  };
+
+  const deleteTimeEntry = async (entry) => {
+    if (deletingTimeId) return;
+    setDeletingTimeId(entry.id);
+    try {
+      await apiRequest(`/api/time-entries/${entry.id}`, {
+        method: 'DELETE',
+        workspaceId,
+      });
+      setError('');
+      await loadDiscussion();
+    } catch (deleteError) {
+      setError(deleteError.message);
+    } finally {
+      setDeletingTimeId(null);
+    }
+  };
+
   const handleDepQueryChange = (event) => {
     setDepQuery(event.target.value);
     setDepPickerIndex(0);
@@ -724,6 +783,31 @@ const TaskDetailsModal = ({ task, tasks = [], workspaceId, apiRequest, apiBase, 
             </ul>
           )}
         </div>
+      </section>
+      <section className="task-details-section" data-testid="task-time-section">
+        <h3>Time</h3>
+        {timeData.totalMinutes > 0 && (
+          <p className="time-total" data-testid="task-time-total"><span aria-hidden="true">⏱</span> {formatDuration(timeData.totalMinutes)} logged</p>
+        )}
+        <ul className="time-entry-list" data-testid="task-time-entry-list">
+          {timeData.entries.length ? timeData.entries.map((entry) => (
+            <li key={entry.id} className="time-entry-item" data-testid="task-time-entry-item">
+              <span className="time-entry-date">{entry.entryDate}</span>
+              <span className="time-entry-minutes" data-testid={`task-time-entry-minutes-${entry.id}`}>{formatDuration(entry.minutes)}</span>
+              <PersonButton id={entry.userId} name={entry.userName} avatarUrl={entry.userAvatarUrl} label={entry.userName} labelClass="time-entry-author" testId={`task-time-entry-author-${entry.id}`} onViewProfile={onViewProfile} />
+              {entry.note ? <span className="time-entry-note">{entry.note}</span> : null}
+              {entry.userId === currentUserId || canManageWorkspace ? (
+                <button type="button" className="icon-button time-entry-delete" aria-label={`Delete time entry: ${formatDuration(entry.minutes)} on ${entry.entryDate}`} data-testid={`task-time-entry-delete-${entry.id}`} disabled={deletingTimeId === entry.id} onClick={() => deleteTimeEntry(entry)}>×</button>
+              ) : null}
+            </li>
+          )) : <li className="task-details-empty">No time logged yet.</li>}
+        </ul>
+        <form className="time-entry-form" data-testid="task-time-form" onSubmit={submitTimeEntry}>
+          <input type="date" className="time-entry-date-input" data-testid="task-time-date" aria-label="Entry date" value={timeDate} max={new Date().toISOString().slice(0, 10)} onChange={(event) => { setTimeDate(event.target.value); setError(''); }} />
+          <input type="number" className="time-entry-minutes-input" data-testid="task-time-minutes" aria-label="Minutes logged" placeholder="Minutes" min={1} max={1440} step={5} value={timeMinutes} onChange={(event) => { setTimeMinutes(event.target.value); setError(''); }} />
+          <input type="text" className="time-entry-note-input" data-testid="task-time-note" aria-label="Note (optional)" placeholder="Note (optional)" maxLength={500} value={timeNote} onChange={(event) => { setTimeNote(event.target.value); setError(''); }} />
+          <button type="submit" data-testid="task-time-submit" disabled={submittingTime || !timeMinutes.trim()}>{submittingTime ? 'Logging…' : 'Log time'}</button>
+        </form>
       </section>
       <section className="task-details-section">
         <h3>Attachments</h3>
