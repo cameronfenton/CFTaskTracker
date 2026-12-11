@@ -10,6 +10,7 @@ import ProfileModal from './ProfileModal';
 import ProfileViewer from './ProfileViewer';
 import MyWorkView from './MyWorkView';
 import CalendarView from './CalendarView';
+import InsightsView from './InsightsView';
 import ModalBackdrop from './ModalBackdrop';
 import CommandPalette from './CommandPalette';
 import ShortcutHelp from './ShortcutHelp';
@@ -145,7 +146,7 @@ export default function App() {
   const [view, setView] = useState(() => {
     try {
       const stored = localStorage.getItem('cf-view');
-      return stored === 'mywork' || stored === 'calendar' ? stored : 'board';
+      return stored === 'mywork' || stored === 'calendar' || stored === 'insights' ? stored : 'board';
     } catch { return 'board'; }
   });
   const loadSequence = useRef(0);
@@ -665,6 +666,7 @@ export default function App() {
       { id: 'go-board', label: 'Go to Board', keywords: ['view', 'kanban', 'board', 'navigate'], onRun: () => setView('board') },
       { id: 'go-mywork', label: 'Go to My Work', keywords: ['view', 'dashboard', 'personal', 'my work', 'navigate'], onRun: () => setView('mywork') },
       { id: 'go-calendar', label: 'Go to Calendar', keywords: ['view', 'calendar', 'month', 'due dates', 'navigate'], onRun: () => setView('calendar') },
+      { id: 'go-insights', label: 'Go to Insights', keywords: ['view', 'insights', 'stats', 'analytics', 'throughput', 'cycle time', 'navigate'], onRun: () => setView('insights') },
       { id: 'open-sprints', label: 'Manage sprints', keywords: ['sprint', 'manage', 'plan'], onRun: () => setShowSprints(true) },
       { id: 'open-people', label: 'Manage people', keywords: ['people', 'team', 'members', 'invite'], onRun: () => setShowTeam(true) },
       { id: 'toggle-theme', label: `Theme: switch to ${nextThemeLabel}`, keywords: ['theme', 'dark', 'light', 'appearance', 'toggle'], onRun: () => setTheme(nextTheme) },
@@ -802,6 +804,7 @@ export default function App() {
             <button type="button" data-testid="view-board-button" className={view === 'board' ? 'is-active' : ''} aria-pressed={view === 'board'} onClick={() => setView('board')}>Board</button>
             <button type="button" data-testid="view-mywork-button" className={view === 'mywork' ? 'is-active' : ''} aria-pressed={view === 'mywork'} onClick={() => setView('mywork')}>My Work</button>
             <button type="button" data-testid="view-calendar-button" className={view === 'calendar' ? 'is-active' : ''} aria-pressed={view === 'calendar'} onClick={() => setView('calendar')}>Calendar</button>
+            <button type="button" data-testid="view-insights-button" className={view === 'insights' ? 'is-active' : ''} aria-pressed={view === 'insights'} onClick={() => setView('insights')}>Insights</button>
           </fieldset>
           {view === 'board' && (
             <>
@@ -835,6 +838,8 @@ export default function App() {
           </>
         ) : view === 'calendar' ? (
           <CalendarView tasks={visibleTasks} onTaskOpen={openTaskHub} onTaskUpdate={updateTask} onOpenBoard={() => setView('board')} />
+        ) : view === 'insights' ? (
+          <InsightsView apiRequest={apiFetch} workspaceId={workspaceId} />
         ) : (
           <MyWorkView tasks={tasks} currentUserId={user?.id} onTaskOpen={openTaskHub} apiRequest={apiFetch} workspaceId={workspaceId} />
         )}

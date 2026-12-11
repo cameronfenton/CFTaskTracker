@@ -1005,6 +1005,50 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid var(--line); bo
   .calendar-more-word { display: none; }
   .calendar-day-popover { position: fixed; top: auto; right: 8px; bottom: 8px; left: 8px; width: auto; max-width: none; min-width: 0; }
 }
+/* ---- Insights view (workspace analytics, Phase 15) ---- */
+.insights-view { display: flex; flex-direction: column; gap: 16px; --insights-series-1: #0d9488; --insights-series-2: #c2570c; }
+.app-shell.theme-dark .insights-view { --insights-series-1: #0ca895; --insights-series-2: #e07b3c; }
+.insights-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.insights-tile { display: flex; flex-direction: column; gap: 3px; padding: 12px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
+.insights-tile strong { color: var(--title-color); font: 800 22px/1.2 'Manrope', sans-serif; letter-spacing: -.03em; }
+.insights-tile span { color: var(--muted); font-size: 11px; font-weight: 600; }
+.insights-tile.is-alert strong { color: #c64f5b; }
+.app-shell.theme-dark .insights-tile.is-alert strong { color: #ff9aa2; }
+.insights-section { padding: 15px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
+.insights-section-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.insights-section-head h2 { margin: 0; color: #7b86a0; font: 800 11px/1.4 'Manrope', sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+.app-shell.theme-dark .insights-section-head h2 { color: #9fb0c8; }
+.insights-legend { display: flex; gap: 14px; margin-bottom: 4px; color: var(--muted); font-size: 11px; }
+.insights-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.insights-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.insights-swatch-completed { background: var(--insights-series-1); }
+.insights-swatch-created { background: var(--insights-series-2); }
+.insights-chart-wrap { position: relative; }
+.insights-svg { display: block; width: 100%; height: auto; }
+.insights-grid-line { stroke: var(--line); stroke-width: 1; }
+.insights-axis-label { fill: var(--muted); font-size: 10px; }
+.insights-hover-band { fill: var(--muted); opacity: .12; }
+.insights-bar-completed { fill: var(--insights-series-1); }
+.insights-bar-created { fill: var(--insights-series-2); }
+.insights-direct-label { fill: var(--ink); font-size: 10px; font-weight: 600; }
+.insights-tooltip { position: absolute; z-index: 2; display: grid; gap: 2px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface); box-shadow: 0 8px 20px rgba(18, 54, 57, .12); font-size: 11px; line-height: 1.4; white-space: nowrap; pointer-events: none; transform: translate(-50%, calc(-100% - 10px)); }
+.insights-tooltip span { color: var(--muted); }
+.app-shell.theme-dark .insights-tooltip { box-shadow: 0 8px 20px rgba(0, 0, 0, .3); }
+.insights-empty { margin: 0; padding: 15px 10px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-size: 11.5px; text-align: center; }
+.insights-table-view { margin-top: 10px; font-size: 11px; }
+.insights-table-view summary { color: var(--muted); cursor: pointer; }
+.insights-table-view table { width: 100%; margin-top: 7px; border-collapse: collapse; }
+.insights-table-view th, .insights-table-view td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+.insights-table-view th { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
+.insights-dist-row { display: grid; grid-template-columns: 170px minmax(0, 1fr) 40px; align-items: center; gap: 10px; padding: 5px 0; }
+.insights-dist-label { overflow: hidden; color: var(--ink); font-size: 11.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.insights-dist-track { display: block; height: 10px; overflow: hidden; border-radius: 999px; background: var(--subtle-surface); }
+.insights-dist-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.insights-dist-count { color: var(--muted); font-size: 11px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .insights-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .insights-dist-row { grid-template-columns: 110px minmax(0, 1fr) 34px; gap: 7px; }
+}
 /* Unified dropdown chevrons: the native select arrow sits flush against the
    right border, which reads as cramped. A custom SVG keeps ~10px of breathing
    room and follows the theme via --select-chevron. Lives at the end of the

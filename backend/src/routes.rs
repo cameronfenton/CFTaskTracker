@@ -111,6 +111,7 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
             put(update_sprint).delete(delete_sprint),
         )
         .route("/api/sprints/{id}/burndown", get(sprint_burndown))
+        .route("/api/insights/summary", get(insights_summary))
         .route(
             "/api/wip-limits",
             get(list_wip_limits).put(update_wip_limits),
@@ -4624,4 +4625,156 @@ async fn sprint_burndown(
     Ok(Json(
         json!({ "scope": scope, "startsOn": starts_on, "endsOn": ends_on, "days": days }),
     ))
+}
+
+// Phase 15: read-only workspace insights. Shared completion-day CTE — the
+// first "Done Complete" transition in the activity history, falling back to
+// updated_at (same convention as sprint_burndown) — so throughput and cycle
+// time agree on when a task was finished. $1 is always workspace_id.
+// Each UNION branch is parenthesized: a SELECT carrying its own ORDER BY
+// cannot sit directly before UNION ALL in PostgreSQL.
+const INSIGHTS_DONE_CTE: &str = "WITH done AS (
+    (SELECT DISTINCT ON (a.task_id) a.task_id, substr(a.created_at, 1, 10) AS done_day
+     FROM task_activity a JOIN tasks t ON t.id = a.task_id
+     WHERE t.workspace_id = $1 AND a.action = 'updated' AND a.detail LIKE '%→ Done Complete%'
+     ORDER BY a.task_id, a.id)
+    UNION ALL
+    (SELECT t.id, substr(t.updated_at, 1, 10)
+     FROM tasks t
+     WHERE t.workspace_id = $1 AND t.status = 'Done Complete'
+       AND NOT EXISTS (
+           SELECT 1 FROM task_activity a
+           WHERE a.task_id = t.id AND a.action = 'updated' AND a.detail LIKE '%→ Done Complete%'
+       ))
+)";
+
+async fn insights_summary(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let (total, open, in_progress, overdue) = sqlx::query_as::<_, (i64, i64, i64, i64)>(
+        "SELECT count(*),
+                count(*) FILTER (WHERE status NOT IN ('Done Complete', 'Done Cancelled')),
+                count(*) FILTER (WHERE status = 'In Progress'),
+                count(*) FILTER (WHERE status NOT IN ('Done Complete', 'Done Cancelled')
+                                    AND due_date IS NOT NULL
+                                    AND due_date < to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD'))
+         FROM tasks WHERE workspace_id = $1",
+    )
+    .bind(workspace.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or((0, 0, 0, 0));
+    let status_rows = sqlx::query_as::<_, (String, i64)>(
+        "SELECT status, count(*) FROM tasks WHERE workspace_id = $1 GROUP BY status",
+    )
+    .bind(workspace.id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut status_counts: HashMap<String, i64> = HashMap::new();
+    for (status, count) in status_rows {
+        status_counts.insert(status, count);
+    }
+    // Known statuses first in column order (zeros included), any unexpected
+    // status appended alphabetically so nothing vanishes from the chart.
+    let mut status_distribution: Vec<serde_json::Value> = TASK_STATUSES
+        .iter()
+        .map(|status| {
+            json!({ "status": status, "count": status_counts.get(*status).copied().unwrap_or(0) })
+        })
+        .collect();
+    let mut extra_statuses: Vec<(String, i64)> = status_counts
+        .into_iter()
+        .filter(|(status, _)| !TASK_STATUSES.contains(&status.as_str()))
+        .collect();
+    extra_statuses.sort();
+    status_distribution.extend(
+        extra_statuses
+            .into_iter()
+            .map(|(status, count)| json!({ "status": status, "count": count })),
+    );
+    // The 12 Monday-start weeks ending with the current one (UTC), matching
+    // the weekStartUtc() boundary the frontend uses for time tracking.
+    let week_rows = sqlx::query_scalar::<_, String>(
+        "SELECT to_char(ws, 'YYYY-MM-DD')
+         FROM generate_series(
+             date_trunc('week', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 77,
+             date_trunc('week', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date,
+             '1 week') AS ws",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let completed_rows = sqlx::query_as::<_, (String, i64)>(&format!(
+        "{INSIGHTS_DONE_CTE}
+         SELECT to_char(date_trunc('week', done_day::date), 'YYYY-MM-DD'), count(*)
+         FROM done
+         WHERE done_day >= to_char(date_trunc('week', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 77, 'YYYY-MM-DD')
+         GROUP BY 1"
+    ))
+    .bind(workspace.id)
+    .fetch_all(&state.pool)
+    .await?;
+    let created_rows = sqlx::query_as::<_, (String, i64)>(
+        "SELECT to_char(date_trunc('week', substr(created_at, 1, 10)::date), 'YYYY-MM-DD'), count(*)
+         FROM tasks
+         WHERE workspace_id = $1
+           AND substr(created_at, 1, 10) >= to_char(date_trunc('week', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 77, 'YYYY-MM-DD')
+         GROUP BY 1",
+    )
+    .bind(workspace.id)
+    .fetch_all(&state.pool)
+    .await?;
+    let (avg_days, median_days, sample) = sqlx::query_as::<_, (Option<f64>, Option<f64>, i64)>(
+        &format!(
+            "{INSIGHTS_DONE_CTE}
+             SELECT avg(days)::float8,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY days)::float8,
+                    count(*)
+             FROM (
+                 SELECT (done.done_day::date - substr(t.created_at, 1, 10)::date) AS days
+                 FROM done JOIN tasks t ON t.id = done.task_id
+                 WHERE done.done_day >= to_char(date_trunc('week', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 77, 'YYYY-MM-DD')
+             ) spans"
+        ),
+    )
+    .bind(workspace.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or((None, None, 0));
+    let mut completed_map: HashMap<String, i64> = HashMap::new();
+    for (week, count) in completed_rows {
+        *completed_map.entry(week).or_insert(0) += count;
+    }
+    let mut created_map: HashMap<String, i64> = HashMap::new();
+    for (week, count) in created_rows {
+        *created_map.entry(week).or_insert(0) += count;
+    }
+    let weeks: Vec<serde_json::Value> = week_rows
+        .iter()
+        .map(|week| {
+            json!({
+                "weekStart": week,
+                "completed": completed_map.get(week).copied().unwrap_or(0),
+                "created": created_map.get(week).copied().unwrap_or(0),
+            })
+        })
+        .collect();
+    let round1 = |value: Option<f64>| value.map(|v| (v * 10.0).round() / 10.0);
+    Ok(Json(json!({
+        "totals": {
+            "total": total,
+            "open": open,
+            "inProgress": in_progress,
+            "overdue": overdue,
+        },
+        "statusDistribution": status_distribution,
+        "weeks": weeks,
+        "cycleTime": {
+            "avgDays": round1(avg_days),
+            "medianDays": round1(median_days),
+            "sample": sample,
+        },
+    })))
 }
