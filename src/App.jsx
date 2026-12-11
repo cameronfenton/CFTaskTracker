@@ -10,6 +10,8 @@ import ProfileModal from './ProfileModal';
 import ProfileViewer from './ProfileViewer';
 import MyWorkView from './MyWorkView';
 import ModalBackdrop from './ModalBackdrop';
+import CommandPalette from './CommandPalette';
+import ShortcutHelp from './ShortcutHelp';
 import Avatar from './Avatar';
 import { friendlyFetchError } from './requestError';
 
@@ -22,6 +24,11 @@ const featureRequestUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=feature_
 const bugReportUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=bug_report.md`;
 const priorities = ['Lowest', 'Low', 'Medium', 'High', 'Highest', 'Urgent'];
 const issueTypes = ['Task', 'Bug', 'Story', 'Epic'];
+const sortLabels = { dueDate: 'Due date', priority: 'Priority', created: 'Date created', title: 'Title' };
+// Local-date string: toISOString() is UTC and would be off by one near midnight.
+const localDateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+// YYYY-MM-DD strings compare lexicographically, so < is a safe date test.
+const isOverdueTask = (task, today) => Boolean(task.dueDate) && task.dueDate < today && task.status !== 'Done Complete' && task.status !== 'Done Cancelled';
 const formatNotificationTime = (value) => {
   if (!value) return '';
   const date = new Date(`${value.replace(' ', 'T')}Z`);
@@ -83,9 +90,17 @@ export default function App() {
   const [workspaceError, setWorkspaceError] = useState('');
   const [sprints, setSprints] = useState([]);
   const [sprintFilter, setSprintFilter] = useState('');
+  // Clickable status-strip stats double as quick filters (Power UX).
+  const [overdueOnly, setOverdueOnly] = useState(false);
+  const [inProgressOnly, setInProgressOnly] = useState(false);
   // WIP limits per board column: { "<status>": n }. Absent status = no limit.
   const [wipLimits, setWipLimits] = useState({});
   const [showSprints, setShowSprints] = useState(false);
+  // Power UX: Ctrl/Cmd+K command palette, `?` shortcut overlay, and a counter
+  // the `/` shortcut bumps to focus the board search input after the render.
+  const [showPalette, setShowPalette] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [projects, setProjects] = useState([]);
   const [showProjectForm, setShowProjectForm] = useState(false);
   const [projectFormId, setProjectFormId] = useState(null);
@@ -306,6 +321,7 @@ export default function App() {
 
   const visibleTasks = useMemo(() => {
     const search = query.trim().toLowerCase();
+    const today = localDateKey(new Date());
     let result = tasks.filter((task) => {
       const matchesSearch = !search || [task.title, task.description, task.priority, task.status, task.assigneeName, task.issueType, task.labels]
         .some((value) => String(value || '').toLowerCase().includes(search));
@@ -313,7 +329,10 @@ export default function App() {
       const matchesIssueType = !issueTypeFilter || task.issueType === issueTypeFilter;
       const matchesSprint = !sprintFilter
         || (sprintFilter === 'none' ? !task.sprintId : String(task.sprintId) === sprintFilter);
-      return matchesSearch && matchesPriority && matchesIssueType && matchesSprint;
+      // Quick filters toggled from the clickable status-strip stats.
+      const matchesOverdue = !overdueOnly || isOverdueTask(task, today);
+      const matchesInProgress = !inProgressOnly || task.status === 'In Progress';
+      return matchesSearch && matchesPriority && matchesIssueType && matchesSprint && matchesOverdue && matchesInProgress;
     });
     if (sortBy !== 'none') {
       result = [...result].sort((a, b) => {
@@ -325,7 +344,7 @@ export default function App() {
       });
     }
     return result;
-  }, [tasks, query, priorityFilters, issueTypeFilter, sprintFilter, sortBy]);
+  }, [tasks, query, priorityFilters, issueTypeFilter, sprintFilter, sortBy, overdueOnly, inProgressOnly]);
 
   // The task hub opens as { task, focusComment }: 💬 sets focusComment so the
   // modal scrolls to Comments and focuses the textarea (U2 quick-comment).
@@ -421,13 +440,13 @@ export default function App() {
     } catch (error) { notify(error.message || 'Could not delete task.', 'error'); await loadTasks(false); }
   };
 
-  const openProjectForm = (project = null) => {
+  const openProjectForm = useCallback((project = null) => {
     setProjectFormId(project?.id ?? null);
     setProjectName(project?.name || '');
     setProjectDescription(project?.description || '');
     setProjectError('');
     setShowProjectForm(true);
-  };
+  }, []);
 
   const submitProjectForm = async (event) => {
     event.preventDefault();
@@ -519,18 +538,19 @@ export default function App() {
     setAuthStatus('signedOut');
   };
 
-  const clearFilters = () => { setQuery(''); setPriorityFilters([]); setIssueTypeFilter(''); setSprintFilter(''); setSortBy('none'); };
+  const clearFilters = useCallback(() => {
+    setQuery(''); setPriorityFilters([]); setIssueTypeFilter(''); setSprintFilter(''); setSortBy('none');
+    setOverdueOnly(false); setInProgressOnly(false);
+  }, []);
   const activeWorkspace = workspaces.find((workspace) => workspace.id === workspaceId);
   // Status-strip stats derive from visibleTasks so they always match the board.
   const strip = useMemo(() => {
     const now = new Date();
-    // Local-date string: toISOString() is UTC and would be off by one near midnight.
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const today = localDateKey(now);
     const total = visibleTasks.length;
     const done = visibleTasks.filter((task) => task.status === 'Done Complete').length;
     const inProgress = visibleTasks.filter((task) => task.status === 'In Progress').length;
-    // YYYY-MM-DD strings compare lexicographically, so < is a safe date test.
-    const overdue = visibleTasks.filter((task) => task.dueDate && task.dueDate < today && task.status !== 'Done Complete' && task.status !== 'Done Cancelled').length;
+    const overdue = visibleTasks.filter((task) => isOverdueTask(task, today)).length;
     const activeSprint = sprints.find((sprint) => sprint.status === 'active');
     let sprintLabel = '';
     if (activeSprint?.endsOn) {
@@ -539,6 +559,88 @@ export default function App() {
     }
     return { total, done, percent: total ? Math.round((done / total) * 100) : 0, inProgress, overdue, sprintLabel };
   }, [visibleTasks, sprints]);
+
+  // --- Power UX: command palette, global shortcuts, active-filter chips -----
+  // Any open dialog suppresses the single-key shortcuts; Ctrl/Cmd+K still
+  // toggles the palette (closing it when the palette is what is open).
+  const anyDialogOpen = showPalette || showHelp || showForm || Boolean(openTask) || showSprints
+    || showTeam || showProfile || Boolean(viewProfile) || showWorkspaceForm || showProjectForm;
+  const hasActiveFilters = Boolean(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter
+    || sortBy !== 'none' || overdueOnly || inProgressOnly);
+
+  useEffect(() => {
+    if (authStatus !== 'signedIn') return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') return; // ModalBackdrop's stack owns Escape.
+      const target = event.target;
+      const inTextField = target instanceof HTMLElement
+        && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        if (!anyDialogOpen || showPalette) setShowPalette((current) => !current);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey || inTextField || anyDialogOpen) return;
+      if (event.key.toLowerCase() === 'c') { setShowForm(true); return; }
+      if (event.key === '/') {
+        event.preventDefault();
+        setView('board');
+        setSearchFocusRequest((current) => current + 1);
+        return;
+      }
+      if (event.key === '?') setShowHelp(true);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [authStatus, anyDialogOpen, showPalette]);
+
+  // `/` bumps this counter; the effect runs after the render that mounted the
+  // board search input (view switched to 'board' in the same batch), so the
+  // focus always lands on a mounted element.
+  useEffect(() => {
+    if (searchFocusRequest === 0) return undefined;
+    const input = document.querySelector('[data-testid="task-search"]');
+    if (!input) return undefined;
+    input.focus();
+    input.select?.();
+    return undefined;
+  }, [searchFocusRequest]);
+
+  const paletteCommands = useMemo(() => {
+    const commands = [
+      { id: 'new-task', label: 'Create a new task', hint: 'C', keywords: ['create', 'add', 'task', 'new'], onRun: () => setShowForm(true) },
+      { id: 'new-project', label: 'Create a project', keywords: ['project', 'new', 'create'], onRun: () => openProjectForm() },
+      { id: 'go-board', label: 'Go to Board', keywords: ['view', 'kanban', 'board', 'navigate'], onRun: () => setView('board') },
+      { id: 'go-mywork', label: 'Go to My Work', keywords: ['view', 'dashboard', 'personal', 'my work', 'navigate'], onRun: () => setView('mywork') },
+      { id: 'open-sprints', label: 'Manage sprints', keywords: ['sprint', 'manage', 'plan'], onRun: () => setShowSprints(true) },
+      { id: 'open-people', label: 'Manage people', keywords: ['people', 'team', 'members', 'invite'], onRun: () => setShowTeam(true) },
+      { id: 'toggle-theme', label: `Theme: switch to ${nextThemeLabel}`, keywords: ['theme', 'dark', 'light', 'appearance', 'toggle'], onRun: () => setTheme(nextTheme) },
+      { id: 'shortcut-help', label: 'Keyboard shortcuts', hint: '?', keywords: ['help', 'shortcuts', 'keys', 'keyboard'], onRun: () => setShowHelp(true) },
+    ];
+    if (hasActiveFilters) {
+      commands.push({ id: 'clear-filters', label: 'Clear all filters', keywords: ['filters', 'clear', 'reset'], onRun: clearFilters });
+    }
+    return commands;
+  }, [nextTheme, nextThemeLabel, hasActiveFilters, openProjectForm, clearFilters]);
+
+  // One chip per active filter (toolbar + status-strip quick filters), each
+  // removable individually, plus a Clear-all affordance.
+  const activeFilterChips = useMemo(() => {
+    const chips = [];
+    if (query.trim()) chips.push({ key: 'query', label: `Search: ${query.trim()}`, onRemove: () => setQuery('') });
+    for (const priority of priorityFilters) {
+      chips.push({ key: `priority-${priority}`, label: `Priority: ${priority}`, onRemove: () => setPriorityFilters((current) => current.filter((item) => item !== priority)) });
+    }
+    if (issueTypeFilter) chips.push({ key: 'issue-type', label: `Type: ${issueTypeFilter}`, onRemove: () => setIssueTypeFilter('') });
+    if (sprintFilter) {
+      const sprintName = sprintFilter === 'none' ? 'No sprint' : sprints.find((sprint) => String(sprint.id) === sprintFilter)?.name || 'Sprint';
+      chips.push({ key: 'sprint', label: `Sprint: ${sprintName}`, onRemove: () => setSprintFilter('') });
+    }
+    if (sortBy !== 'none') chips.push({ key: 'sort', label: `Sort: ${sortLabels[sortBy] || sortBy}`, onRemove: () => setSortBy('none') });
+    if (overdueOnly) chips.push({ key: 'overdue', label: 'Overdue only', onRemove: () => setOverdueOnly(false) });
+    if (inProgressOnly) chips.push({ key: 'in-progress', label: 'In progress only', onRemove: () => setInProgressOnly(false) });
+    return chips;
+  }, [query, priorityFilters, issueTypeFilter, sprintFilter, sprints, sortBy, overdueOnly, inProgressOnly]);
 
   if (authStatus === 'checking') return <main className="auth-page"><div className="auth-loading">Opening your workspace…</div></main>;
   if (authStatus !== 'signedIn') return <AuthScreen onAuthenticate={acceptSession} apiRequest={apiFetch} inviteToken={inviteToken} resetToken={resetToken} theme={effectiveTheme} />;
@@ -612,8 +714,16 @@ export default function App() {
             <span className="status-strip-loaded" data-testid="status-strip-loaded">{nextCursor ? `${tasks.length} of ${taskTotal} loaded` : `${taskTotal} task${taskTotal === 1 ? '' : 's'}`}</span>
           </div>
           <ul className="status-strip-stats">
-            <li><strong data-testid="status-strip-in-progress">{strip.inProgress}</strong> in progress</li>
-            <li className={strip.overdue > 0 ? 'is-alert' : ''}><strong data-testid="status-strip-overdue">{strip.overdue}</strong> overdue</li>
+            <li>
+              <button type="button" className={`status-stat ${inProgressOnly ? 'is-active' : ''}`} aria-pressed={inProgressOnly} title="Show only tasks in progress" onClick={() => setInProgressOnly((current) => !current)}>
+                <strong data-testid="status-strip-in-progress">{strip.inProgress}</strong> in progress
+              </button>
+            </li>
+            <li className={strip.overdue > 0 ? 'is-alert' : ''}>
+              <button type="button" className={`status-stat ${overdueOnly ? 'is-active' : ''}`} aria-pressed={overdueOnly} title="Show only overdue tasks" onClick={() => setOverdueOnly((current) => !current)}>
+                <strong data-testid="status-strip-overdue">{strip.overdue}</strong> overdue
+              </button>
+            </li>
             {strip.sprintLabel ? <li data-testid="status-strip-sprint">{strip.sprintLabel}</li> : null}
           </ul>
         </section>
@@ -631,10 +741,22 @@ export default function App() {
               <select className="issue-type-select" data-testid="issue-type-filters" aria-label="Filter by issue type" value={issueTypeFilter} onChange={(event) => setIssueTypeFilter(event.target.value)}><option value="">All types</option>{issueTypes.map((issueType) => <option key={issueType} value={issueType}>{issueType}</option>)}</select>
               <select className="issue-type-select" data-testid="sprint-filter" aria-label="Filter by sprint" value={sprintFilter} onChange={(event) => setSprintFilter(event.target.value)}><option value="">All sprints</option><option value="none">No sprint</option>{sprints.map((sprint) => <option key={sprint.id} value={String(sprint.id)}>{sprint.name}</option>)}</select>
               <div className="toolbar-progress" data-testid="board-progress" title={`${strip.done} of ${strip.total} visible tasks complete`}><span className="toolbar-progress-bar" aria-hidden="true"><span style={{ width: `${strip.percent}%` }} /></span><span className="toolbar-progress-text">{strip.percent}% done</span></div>
-              {(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter || sortBy !== 'none') && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
+              {hasActiveFilters && <button type="button" className="button button-quiet clear-filters" onClick={clearFilters}>Clear</button>}
             </>
           )}
         </section>
+
+        {view === 'board' && activeFilterChips.length > 0 && (
+          <fieldset className="filter-chips-row" data-testid="active-filters" aria-label="Active filters">
+            {activeFilterChips.map((chip) => (
+              <span key={chip.key} className="active-filter-chip" data-testid="active-filter-chip">
+                {chip.label}
+                <button type="button" aria-label={`Remove filter: ${chip.label}`} data-testid="active-filter-chip-remove" onClick={chip.onRemove}>×</button>
+              </span>
+            ))}
+            <button type="button" className="button button-quiet filter-chips-clear" data-testid="active-filters-clear" onClick={clearFilters}>Clear all</button>
+          </fieldset>
+        )}
 
         {view === 'board' ? (
           <>
@@ -644,7 +766,7 @@ export default function App() {
         ) : (
           <MyWorkView tasks={tasks} currentUserId={user?.id} onTaskOpen={openTaskHub} />
         )}
-        <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
+        <footer className="feedback-footer"><span>Help shape CFTaskTracker</span><button type="button" className="button button-quiet footer-shortcuts" data-testid="shortcut-help-button" title="Show keyboard shortcuts" onClick={() => setShowHelp(true)}>⌨ Shortcuts <kbd>?</kbd></button><a href={featureRequestUrl} target="_blank" rel="noreferrer">Request a feature <span aria-hidden="true">↗</span></a><a href={bugReportUrl} target="_blank" rel="noreferrer">Report a bug <span aria-hidden="true">↗</span></a></footer>
       </section>
 
       {showForm && <ModalBackdrop onClose={() => setShowForm(false)}><TaskForm members={members} sprints={sprints} onCreate={createTask} onClose={() => setShowForm(false)} /></ModalBackdrop>}
@@ -655,6 +777,8 @@ export default function App() {
       {showWorkspaceForm && <ModalBackdrop onClose={() => setShowWorkspaceForm(false)}><form className="task-form-modal workspace-create-modal" onSubmit={createWorkspace}><h2>Create a workspace</h2><label>Workspace name<input required minLength="2" maxLength="80" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Studio North" /></label>{workspaceError && <p role="alert">{workspaceError}</p>}<button type="submit">Create workspace</button><button type="button" onClick={() => setShowWorkspaceForm(false)}>Cancel</button></form></ModalBackdrop>}
       {showProjectForm && <ModalBackdrop onClose={() => setShowProjectForm(false)}><form className="task-form-modal workspace-create-modal" data-testid="project-form-modal" onSubmit={submitProjectForm}><h2>{projectFormId ? 'Edit project' : 'Create a project'}</h2><label>Project name<input data-testid="project-name-input" required minLength="2" maxLength="80" value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Studio North" /></label><label>Description<input maxLength="2000" value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} placeholder="What is this project about?" /></label>{projectError && <p role="alert">{projectError}</p>}<button type="submit" data-testid="project-submit-button">{projectFormId ? 'Save project' : 'Create project'}</button><button type="button" onClick={() => setShowProjectForm(false)}>Cancel</button></form></ModalBackdrop>}
       {viewProfile && <ModalBackdrop onClose={() => setViewProfile(null)}><ProfileViewer userId={viewProfile.id} name={viewProfile.name} avatarUrl={viewProfile.avatarUrl} apiRequest={apiFetch} onClose={() => setViewProfile(null)} /></ModalBackdrop>}
+      {showPalette && <ModalBackdrop onClose={() => setShowPalette(false)}><CommandPalette tasks={tasks} commands={paletteCommands} onSelectTask={openTaskHub} onClose={() => setShowPalette(false)} /></ModalBackdrop>}
+      {showHelp && <ModalBackdrop onClose={() => setShowHelp(false)}><ShortcutHelp onClose={() => setShowHelp(false)} /></ModalBackdrop>}
       {/* The live region stays mounted so screen readers announce toasts that
           appear inside it; a region created at the same moment as its content
           is often skipped. */}

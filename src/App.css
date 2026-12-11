@@ -815,6 +815,59 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .mywork-section { padding: 12px; }
   .mywork-grid { grid-template-columns: minmax(0, 1fr); }
 }
+/* ---- Power UX: clickable status stats, filter chips, palette, shortcuts ---- */
+.status-stat { display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 8px; border: 1px solid transparent; border-radius: 8px; color: inherit; background: transparent; font-family: inherit; font-size: 11.5px; cursor: pointer; }
+.status-stat:hover { color: var(--accent); background: var(--accent-soft); }
+.status-stat.is-active { color: var(--accent); border-color: #dedbff; background: var(--accent-soft); font-weight: 700; }
+.theme-dark .status-stat:hover { background: #11323d; }
+.theme-dark .status-stat.is-active { border-color: #1d4d58; }
+.filter-chips-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-inline-size: 0; margin: -8px 0 14px; padding: 0 2px; border: 0; }
+.active-filter-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 5px 3px 10px; border: 1px solid #dedbff; border-radius: 999px; color: var(--accent); background: var(--accent-soft); font-size: 11px; font-weight: 600; }
+.theme-dark .active-filter-chip { border-color: #1d4d58; }
+.active-filter-chip button { display: grid; width: 17px; height: 17px; place-items: center; padding: 0; border: 0; border-radius: 50%; color: inherit; background: transparent; font-family: inherit; font-size: 12px; line-height: 1; cursor: pointer; }
+.active-filter-chip button:hover { background: rgba(23, 70, 70, .14); }
+.theme-dark .active-filter-chip button:hover { background: #11323d; }
+.filter-chips-clear { min-height: 26px; padding: 0 8px; font-size: 11px; }
+.footer-shortcuts { min-height: 30px; padding: 0 10px; font-size: 11px; }
+.footer-shortcuts kbd { margin-left: 5px; }
+kbd { display: inline-block; padding: 1px 6px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; color: var(--ink); background: var(--input-surface); font-family: inherit; font-size: 10.5px; font-weight: 700; }
+.theme-dark kbd { color: #edf8f7; }
+/* Command palette (Ctrl/Cmd+K): panel styling lives in ModalBackdrop; these
+   rules own the input, groups, and result rows. */
+.command-palette { display: flex; flex-direction: column; width: min(560px, calc(100vw - 40px)); max-height: min(480px, 70vh); overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 18px 50px rgba(10, 20, 30, .25); }
+.theme-dark .command-palette { background: var(--surface); box-shadow: 0 18px 50px rgba(0, 0, 0, .5); }
+.command-palette-input { height: 48px; flex-shrink: 0; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line); outline: 0; color: var(--ink); background: transparent; font-family: inherit; font-size: 14px; }
+.command-palette-input::placeholder { color: #a2a9b7; }
+.theme-dark .command-palette-input { color: #edf8f7; }
+.command-palette-results { overflow-y: auto; padding: 8px; }
+.command-palette-empty { margin: 14px 10px; color: var(--muted); font-size: 12px; text-align: center; }
+.command-palette-group + .command-palette-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.command-palette-heading { margin: 6px 10px 4px; color: #7b86a0; font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.theme-dark .command-palette-heading { color: #9fb0c8; }
+.command-palette-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 38px; padding: 0 12px; border: 0; border-radius: 9px; color: var(--ink); background: transparent; font-family: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.theme-dark .command-palette-item { color: #dcebf0; }
+.command-palette-item:hover, .command-palette-item.is-active { background: var(--accent-soft); }
+.theme-dark .command-palette-item:hover, .theme-dark .command-palette-item.is-active { background: #11323d; }
+.command-palette-item-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-palette-item-hint { flex-shrink: 0; color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+/* Shortcut help overlay (?) */
+.shortcut-help { width: min(460px, calc(100vw - 40px)); max-height: min(560px, 80vh); overflow-y: auto; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 18px 50px rgba(10, 20, 30, .25); }
+.theme-dark .shortcut-help { box-shadow: 0 18px 50px rgba(0, 0, 0, .5); }
+.shortcut-help h2 { margin-bottom: 14px; font: 800 17px 'Manrope', sans-serif; letter-spacing: -.02em; }
+.theme-dark .shortcut-help h2 { color: #edf8f7; }
+.shortcut-help-list { display: flex; flex-direction: column; gap: 9px; margin: 0 0 18px; padding: 0; list-style: none; }
+.shortcut-help-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.shortcut-help-keys { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; }
+.shortcut-help-description { color: var(--muted); font-size: 12px; text-align: right; }
+.theme-dark .shortcut-help-description { color: #9bb9c2; }
+.shortcut-help-close { width: 100%; }
+@media (max-width: 640px) {
+  .filter-chips-row { gap: 5px; }
+  .command-palette { max-height: 76vh; }
+  .shortcut-help { padding: 17px; }
+  .shortcut-help-row { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .shortcut-help-description { text-align: left; }
+}
 /* Unified dropdown chevrons: the native select arrow sits flush against the
    right border, which reads as cramped. A custom SVG keeps ~10px of breathing
    room and follows the theme via --select-chevron. Lives at the end of the
