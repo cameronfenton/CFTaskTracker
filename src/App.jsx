@@ -9,6 +9,7 @@ import WorkspaceMembersModal from './WorkspaceMembersModal';
 import ProfileModal from './ProfileModal';
 import ProfileViewer from './ProfileViewer';
 import MyWorkView from './MyWorkView';
+import CalendarView from './CalendarView';
 import ModalBackdrop from './ModalBackdrop';
 import CommandPalette from './CommandPalette';
 import ShortcutHelp from './ShortcutHelp';
@@ -142,7 +143,10 @@ export default function App() {
   // Board vs. personal dashboard (My Work view, todo.md #6). Persisted like
   // the theme so a reload lands back in the same view.
   const [view, setView] = useState(() => {
-    try { return localStorage.getItem('cf-view') === 'mywork' ? 'mywork' : 'board'; } catch { return 'board'; }
+    try {
+      const stored = localStorage.getItem('cf-view');
+      return stored === 'mywork' || stored === 'calendar' ? stored : 'board';
+    } catch { return 'board'; }
   });
   const loadSequence = useRef(0);
   const inviteHandled = useRef(false);
@@ -660,6 +664,7 @@ export default function App() {
       { id: 'new-project', label: 'Create a project', keywords: ['project', 'new', 'create'], onRun: () => openProjectForm() },
       { id: 'go-board', label: 'Go to Board', keywords: ['view', 'kanban', 'board', 'navigate'], onRun: () => setView('board') },
       { id: 'go-mywork', label: 'Go to My Work', keywords: ['view', 'dashboard', 'personal', 'my work', 'navigate'], onRun: () => setView('mywork') },
+      { id: 'go-calendar', label: 'Go to Calendar', keywords: ['view', 'calendar', 'month', 'due dates', 'navigate'], onRun: () => setView('calendar') },
       { id: 'open-sprints', label: 'Manage sprints', keywords: ['sprint', 'manage', 'plan'], onRun: () => setShowSprints(true) },
       { id: 'open-people', label: 'Manage people', keywords: ['people', 'team', 'members', 'invite'], onRun: () => setShowTeam(true) },
       { id: 'toggle-theme', label: `Theme: switch to ${nextThemeLabel}`, keywords: ['theme', 'dark', 'light', 'appearance', 'toggle'], onRun: () => setTheme(nextTheme) },
@@ -796,6 +801,7 @@ export default function App() {
           <fieldset className="view-switch" aria-label="Switch view" data-testid="view-switch">
             <button type="button" data-testid="view-board-button" className={view === 'board' ? 'is-active' : ''} aria-pressed={view === 'board'} onClick={() => setView('board')}>Board</button>
             <button type="button" data-testid="view-mywork-button" className={view === 'mywork' ? 'is-active' : ''} aria-pressed={view === 'mywork'} onClick={() => setView('mywork')}>My Work</button>
+            <button type="button" data-testid="view-calendar-button" className={view === 'calendar' ? 'is-active' : ''} aria-pressed={view === 'calendar'} onClick={() => setView('calendar')}>Calendar</button>
           </fieldset>
           {view === 'board' && (
             <>
@@ -827,6 +833,8 @@ export default function App() {
             <section className="board-wrap" data-testid="task-board" aria-label="Kanban task board"><KanbanBoard tasks={visibleTasks} onTaskUpdate={updateTask} onTaskReorder={reorderTask} onTaskDelete={deleteTask} onTaskOpen={openTaskHub} onViewProfile={openProfile} manualOrder={sortBy === 'none'} wipLimits={wipLimits} onWipLimitChange={saveWipLimit} workspaceId={workspaceId} /></section>
             {nextCursor && <div className="load-more-wrap"><button type="button" className="button button-quiet" onClick={() => loadTasks(true, nextCursor)}>Load more tasks ({tasks.length} of {taskTotal})</button></div>}
           </>
+        ) : view === 'calendar' ? (
+          <CalendarView tasks={visibleTasks} onTaskOpen={openTaskHub} onTaskUpdate={updateTask} onOpenBoard={() => setView('board')} />
         ) : (
           <MyWorkView tasks={tasks} currentUserId={user?.id} onTaskOpen={openTaskHub} apiRequest={apiFetch} workspaceId={workspaceId} />
         )}
