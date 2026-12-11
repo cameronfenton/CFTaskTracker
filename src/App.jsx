@@ -94,6 +94,8 @@ export default function App() {
   // Clickable status-strip stats double as quick filters (Power UX).
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [inProgressOnly, setInProgressOnly] = useState(false);
+  // Phase 12: show only tasks with at least one blocking dependency.
+  const [blockedOnly, setBlockedOnly] = useState(false);
   // WIP limits per board column: { "<status>": n }. Absent status = no limit.
   const [wipLimits, setWipLimits] = useState({});
   const [showSprints, setShowSprints] = useState(false);
@@ -360,7 +362,8 @@ export default function App() {
       // Quick filters toggled from the clickable status-strip stats.
       const matchesOverdue = !overdueOnly || isOverdueTask(task, today);
       const matchesInProgress = !inProgressOnly || task.status === 'In Progress';
-      return matchesSearch && matchesPriority && matchesIssueType && matchesSprint && matchesOverdue && matchesInProgress;
+      const matchesBlocked = !blockedOnly || Number(task.blockedCount || 0) > 0;
+      return matchesSearch && matchesPriority && matchesIssueType && matchesSprint && matchesOverdue && matchesInProgress && matchesBlocked;
     });
     if (sortBy !== 'none') {
       result = [...result].sort((a, b) => {
@@ -372,7 +375,7 @@ export default function App() {
       });
     }
     return result;
-  }, [tasks, query, priorityFilters, issueTypeFilter, sprintFilter, sortBy, overdueOnly, inProgressOnly]);
+  }, [tasks, query, priorityFilters, issueTypeFilter, sprintFilter, sortBy, overdueOnly, inProgressOnly, blockedOnly]);
 
   // The task hub opens as { task, focusComment }: 💬 sets focusComment so the
   // modal scrolls to Comments and focuses the textarea (U2 quick-comment).
@@ -584,7 +587,7 @@ export default function App() {
 
   const clearFilters = useCallback(() => {
     setQuery(''); setPriorityFilters([]); setIssueTypeFilter(''); setSprintFilter(''); setSortBy('none');
-    setOverdueOnly(false); setInProgressOnly(false);
+    setOverdueOnly(false); setInProgressOnly(false); setBlockedOnly(false);
   }, []);
   const activeWorkspace = workspaces.find((workspace) => workspace.id === workspaceId);
   // Status-strip stats derive from visibleTasks so they always match the board.
@@ -595,13 +598,14 @@ export default function App() {
     const done = visibleTasks.filter((task) => task.status === 'Done Complete').length;
     const inProgress = visibleTasks.filter((task) => task.status === 'In Progress').length;
     const overdue = visibleTasks.filter((task) => isOverdueTask(task, today)).length;
+    const blocked = visibleTasks.filter((task) => Number(task.blockedCount || 0) > 0).length;
     const activeSprint = sprints.find((sprint) => sprint.status === 'active');
     let sprintLabel = '';
     if (activeSprint?.endsOn) {
       const daysLeft = Math.round((new Date(`${activeSprint.endsOn}T00:00:00`) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
       sprintLabel = daysLeft === 0 ? `${activeSprint.name} · ends today` : daysLeft > 0 ? `${activeSprint.name} · ${daysLeft}d left` : `${activeSprint.name} · ${-daysLeft}d past end`;
     }
-    return { total, done, percent: total ? Math.round((done / total) * 100) : 0, inProgress, overdue, sprintLabel };
+    return { total, done, percent: total ? Math.round((done / total) * 100) : 0, inProgress, overdue, blocked, sprintLabel };
   }, [visibleTasks, sprints]);
 
   // --- Power UX: command palette, global shortcuts, active-filter chips -----
@@ -610,7 +614,7 @@ export default function App() {
   const anyDialogOpen = showPalette || showHelp || showForm || Boolean(openTask) || showSprints
     || showTeam || showProfile || Boolean(viewProfile) || showWorkspaceForm || showProjectForm;
   const hasActiveFilters = Boolean(query || priorityFilters.length > 0 || issueTypeFilter || sprintFilter
-    || sortBy !== 'none' || overdueOnly || inProgressOnly);
+    || sortBy !== 'none' || overdueOnly || inProgressOnly || blockedOnly);
 
   useEffect(() => {
     if (authStatus !== 'signedIn') return undefined;
@@ -683,8 +687,9 @@ export default function App() {
     if (sortBy !== 'none') chips.push({ key: 'sort', label: `Sort: ${sortLabels[sortBy] || sortBy}`, onRemove: () => setSortBy('none') });
     if (overdueOnly) chips.push({ key: 'overdue', label: 'Overdue only', onRemove: () => setOverdueOnly(false) });
     if (inProgressOnly) chips.push({ key: 'in-progress', label: 'In progress only', onRemove: () => setInProgressOnly(false) });
+    if (blockedOnly) chips.push({ key: 'blocked', label: 'Blocked only', onRemove: () => setBlockedOnly(false) });
     return chips;
-  }, [query, priorityFilters, issueTypeFilter, sprintFilter, sprints, sortBy, overdueOnly, inProgressOnly]);
+  }, [query, priorityFilters, issueTypeFilter, sprintFilter, sprints, sortBy, overdueOnly, inProgressOnly, blockedOnly]);
 
   if (authStatus === 'checking') return <main className="auth-page"><div className="auth-loading">Opening your workspace…</div></main>;
   if (authStatus !== 'signedIn') return <AuthScreen onAuthenticate={acceptSession} apiRequest={apiFetch} inviteToken={inviteToken} resetToken={resetToken} theme={effectiveTheme} />;
@@ -778,6 +783,11 @@ export default function App() {
                 <strong data-testid="status-strip-overdue">{strip.overdue}</strong> overdue
               </button>
             </li>
+            <li className={strip.blocked > 0 ? 'is-alert' : ''}>
+              <button type="button" className={`status-stat ${blockedOnly ? 'is-active' : ''}`} aria-pressed={blockedOnly} title="Show only tasks blocked by other tasks" onClick={() => setBlockedOnly((current) => !current)}>
+                <strong data-testid="status-strip-blocked">{strip.blocked}</strong> blocked
+              </button>
+            </li>
             {strip.sprintLabel ? <li data-testid="status-strip-sprint">{strip.sprintLabel}</li> : null}
           </ul>
         </section>
@@ -824,7 +834,7 @@ export default function App() {
       </section>
 
       {showForm && <ModalBackdrop onClose={() => setShowForm(false)}><TaskForm members={members} sprints={sprints} onCreate={createTask} onClose={() => setShowForm(false)} /></ModalBackdrop>}
-      {openTask && <ModalBackdrop onClose={() => setOpenTask(null)}><TaskDetailsModal task={openTask.task} focusComment={openTask.focusComment} members={members} sprints={sprints} onTaskUpdate={updateTask} workspaceId={workspaceId} apiRequest={apiFetch} apiBase={API_BASE} currentUserId={user?.id} onViewProfile={openProfile} canManageWorkspace={activeWorkspace?.role === 'owner' || activeWorkspace?.role === 'admin'} onClose={() => setOpenTask(null)} /></ModalBackdrop>}
+      {openTask && <ModalBackdrop onClose={() => setOpenTask(null)}><TaskDetailsModal task={openTask.task} focusComment={openTask.focusComment} tasks={tasks} members={members} sprints={sprints} onTaskUpdate={updateTask} workspaceId={workspaceId} apiRequest={apiFetch} apiBase={API_BASE} currentUserId={user?.id} onViewProfile={openProfile} canManageWorkspace={activeWorkspace?.role === 'owner' || activeWorkspace?.role === 'admin'} onClose={() => setOpenTask(null)} /></ModalBackdrop>}
       {showSprints && <ModalBackdrop onClose={() => setShowSprints(false)}><SprintModal sprints={sprints} workspaceId={workspaceId} apiRequest={apiFetch} onSprintsChanged={loadSprints} onClose={() => setShowSprints(false)} /></ModalBackdrop>}
       {showTeam && activeWorkspace && <WorkspaceMembersModal workspace={activeWorkspace} apiRequest={apiFetch} onViewProfile={openProfile} onClose={() => setShowTeam(false)} />}
       {showProfile && <ModalBackdrop onClose={() => setShowProfile(false)}><ProfileModal user={user} apiRequest={apiFetch} onProfileSaved={applyProfileUpdate} onClose={() => setShowProfile(false)} /></ModalBackdrop>}

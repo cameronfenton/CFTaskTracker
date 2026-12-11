@@ -14,6 +14,7 @@ export default function TaskCard({ task, justMoved = false, keyboardHelpId = nul
   const priority = task.priority || 'Medium';
   const issueType = task.issueType || 'Task';
   const commentCount = Number(task.commentCount || 0);
+  const blockedCount = Number(task.blockedCount || 0);
   const subtaskCount = Number(task.subtaskCount || 0);
   const subtaskDoneCount = Number(task.subtaskDoneCount || 0);
   const subtaskPercent = subtaskCount > 0 ? Math.round((subtaskDoneCount / subtaskCount) * 100) : 0;
@@ -46,6 +47,7 @@ export default function TaskCard({ task, justMoved = false, keyboardHelpId = nul
           <span className={`issue-badge issue-${issueTypeClass(issueType)}`} data-testid="task-card-issue-type" title={`Issue type: ${issueType}`}>{issueType}</span>
           <span className={`priority-badge priority-${priorityClass(priority)}`} data-testid="task-card-priority">Priority: <span>{priority}</span></span>
           {task.parentTaskId ? <span className="subtask-chip" data-testid="task-card-subtask-chip" title="This task is a subtask">↳ Subtask</span> : null}
+          {blockedCount > 0 && <span className="blocked-chip is-blocked" data-testid="task-card-blocked-chip" title={`Blocked by ${blockedCount} task${blockedCount === 1 ? '' : 's'}`}><span aria-hidden="true">🔗</span> {blockedCount}</span>}
         </div>
         <div className="task-card-actions">
           <button className="icon-button task-comment-button" type="button" aria-label={`Quick comment on ${task.title || 'task'}`} data-testid="task-card-comments" onClick={() => onTaskOpen?.(task, { focusComment: true })}><span aria-hidden="true">💬</span>{commentCount > 0 && <span className="comment-count">{commentCount}</span>}</button>

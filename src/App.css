@@ -871,6 +871,31 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid var(--line); bo
   .shortcut-help-row { flex-direction: column; align-items: flex-start; gap: 2px; }
   .shortcut-help-description { text-align: left; }
 }
+/* Phase 12: blocked-chip on cards + dependency section in the task hub. */
+.blocked-chip { display: inline-flex; align-items: center; gap: 3px; min-height: 22px; padding: 0 8px; border-radius: 6px; color: #bf4754; background: #fbe4e6; font-size: 10px; font-weight: 700; }
+.theme-dark .blocked-chip { color: #ff9d94; background-color: #46231f; }
+.dependency-groups { display: grid; gap: 12px; }
+.dependency-group h4 { margin: 0 0 6px; color: #7b86a0; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.theme-dark .dependency-group h4 { color: #9bb9c2; }
+.dependency-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.dependency-list li { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: #fbfcfe; font-size: 12.5px; }
+.dependency-list li.task-details-empty { border-style: dashed; background: transparent; }
+.theme-dark .dependency-list li { background-color: var(--input-surface); }
+.dependency-item.is-done .dependency-title { color: var(--muted); text-decoration: line-through; }
+.dependency-status { flex-shrink: 0; padding: 1px 7px; border-radius: 999px; color: #b26a1f; background-color: #fdf0dc; font-size: 10px; font-weight: 700; }
+.dependency-status.is-done { color: #2f855a; background-color: #ddf3e6; }
+.theme-dark .dependency-status { color: #ffb35c; background-color: #3d2f14; }
+.theme-dark .dependency-status.is-done { color: #6fdc9f; background-color: #16341f; }
+.dependency-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dependency-remove { margin-left: auto; }
+.dependency-add { position: relative; margin-top: 10px; }
+.dependency-add input { width: 100%; height: 36px; padding: 0 11px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: #fbfcfe; font-family: inherit; font-size: 12.5px; }
+.dependency-add input:disabled { opacity: .55; }
+.theme-dark .dependency-add input { color: var(--ink); border-color: var(--line); background-color: var(--input-surface); }
+.dependency-picker { position: absolute; z-index: 30; top: calc(100% + 4px); right: 0; left: 0; display: grid; gap: 2px; max-height: 200px; overflow-y: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 9px; background: #fff; box-shadow: 0 8px 22px rgba(15, 23, 42, .14); list-style: none; }
+.theme-dark .dependency-picker { background-color: var(--input-surface); box-shadow: 0 8px 22px rgba(0, 0, 0, .45); }
+.dependency-picker li { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border-radius: 7px; cursor: pointer; font-size: 12px; }
+.dependency-picker li.is-active, .dependency-picker li:hover { background: var(--accent-soft); }
 /* Unified dropdown chevrons: the native select arrow sits flush against the
    right border, which reads as cramped. A custom SVG keeps ~10px of breathing
    room and follows the theme via --select-chevron. Lives at the end of the

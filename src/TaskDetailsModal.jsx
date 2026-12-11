@@ -77,7 +77,7 @@ function PersonButton({ id, name, avatarUrl, avatarClass, labelClass, label, onV
   );
 }
 
-const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserId, canManageWorkspace, members = [], sprints = [], onTaskUpdate, focusComment = false, onViewProfile, onClose }) => {
+const TaskDetailsModal = ({ task, tasks = [], workspaceId, apiRequest, apiBase, currentUserId, canManageWorkspace, members = [], sprints = [], onTaskUpdate, focusComment = false, onViewProfile, onClose }) => {
   const [fields, setFields] = useState(() => ({ ...deriveBaseline(task), labels: String(task.labels || '') }));
   const [baseline, setBaseline] = useState(() => deriveBaseline(task));
   const [saving, setSaving] = useState(false);
@@ -86,6 +86,12 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
   const [activity, setActivity] = useState([]);
   const [subtasks, setSubtasks] = useState([]);
   const [attachments, setAttachments] = useState([]);
+  // Phase 12: dependency graph (blocked by / blocking) + the add-row picker.
+  const [dependencies, setDependencies] = useState({ blockedBy: [], blocking: [] });
+  const [depQuery, setDepQuery] = useState('');
+  const [depPickerOpen, setDepPickerOpen] = useState(false);
+  const [depPickerIndex, setDepPickerIndex] = useState(0);
+  const [addingDependency, setAddingDependency] = useState(false);
   const [draft, setDraft] = useState('');
   // @mention autocomplete state: { query, from, to, index, candidates } — from/to
   // are the draft indices of the "@query" text being replaced on insert.
@@ -110,16 +116,18 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
 
   const loadDiscussion = useCallback(async () => {
     try {
-      const [commentList, activityList, subtaskList, attachmentList] = await Promise.all([
+      const [commentList, activityList, subtaskList, attachmentList, dependencyList] = await Promise.all([
         apiRequest(`/api/tasks/${task.id}/comments`, { workspaceId }),
         apiRequest(`/api/tasks/${task.id}/activity`, { workspaceId }),
         apiRequest(`/api/tasks/${task.id}/subtasks`, { workspaceId }),
         apiRequest(`/api/tasks/${task.id}/attachments`, { workspaceId }),
+        apiRequest(`/api/tasks/${task.id}/dependencies`, { workspaceId }),
       ]);
       setComments(commentList);
       setActivity(activityList);
       setSubtasks(subtaskList);
       setAttachments(attachmentList);
+      setDependencies(dependencyList || { blockedBy: [], blocking: [] });
     } catch (loadError) {
       setError(loadError.message);
     }
@@ -501,6 +509,81 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
     }
   };
 
+  // --- Phase 12: task dependencies -------------------------------------
+  // Candidate blockers for the add row: same search surface as the command
+  // palette, minus the open task and anything already linked in either
+  // direction. Mirrors CommandPalette's taskMatchesSearch (not exported).
+  const depCandidates = useMemo(() => {
+    const search = depQuery.trim().toLowerCase();
+    if (!search) return [];
+    const linked = new Set([...dependencies.blockedBy, ...dependencies.blocking].map((dep) => dep.taskId));
+    return tasks
+      .filter((candidate) => candidate.id !== task.id && !linked.has(candidate.id)
+        && [candidate.title, candidate.description, candidate.status, candidate.assigneeName, candidate.issueType, candidate.labels, candidate.priority]
+          .some((value) => String(value || '').toLowerCase().includes(search)))
+      .slice(0, 8);
+  }, [tasks, depQuery, dependencies, task.id]);
+
+  const addDependency = async (blocker) => {
+    if (!blocker || addingDependency) return;
+    setAddingDependency(true);
+    try {
+      await apiRequest(`/api/tasks/${task.id}/dependencies`, {
+        method: 'POST',
+        workspaceId,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ blockerTaskId: blocker.id }),
+      });
+      setDepQuery('');
+      setDepPickerOpen(false);
+      setDepPickerIndex(0);
+      setError('');
+      await loadDiscussion();
+    } catch (depError) {
+      setError(depError.message);
+    } finally {
+      setAddingDependency(false);
+    }
+  };
+
+  const removeDependency = async (dep) => {
+    try {
+      await apiRequest(`/api/tasks/${task.id}/dependencies/${dep.id}`, {
+        method: 'DELETE',
+        workspaceId,
+      });
+      setError('');
+      await loadDiscussion();
+    } catch (deleteError) {
+      setError(deleteError.message);
+    }
+  };
+
+  const handleDepQueryChange = (event) => {
+    setDepQuery(event.target.value);
+    setDepPickerIndex(0);
+    setDepPickerOpen(true);
+  };
+
+  const handleDepKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      setDepPickerOpen(false);
+      return;
+    }
+    if (!depPickerOpen || !depCandidates.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setDepPickerIndex((current) => (current + 1) % depCandidates.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setDepPickerIndex((current) => (current - 1 + depCandidates.length) % depCandidates.length);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      addDependency(depCandidates[depPickerIndex]);
+    }
+  };
+
   const lightboxCurrent = lightboxIndex !== null ? lightboxItems[lightboxIndex] : null;
 
   return (
@@ -574,6 +657,73 @@ const TaskDetailsModal = ({ task, workspaceId, apiRequest, apiBase, currentUserI
           <input data-testid="task-subtask-input" aria-label="New subtask title" placeholder="Add a subtask…" maxLength={200} value={subtaskDraft} onChange={(event) => { setSubtaskDraft(event.target.value); setError(''); }} />
           <button type="submit" data-testid="task-subtask-submit" disabled={submittingSubtask || !subtaskDraft.trim()}>{submittingSubtask ? 'Adding…' : 'Add subtask'}</button>
         </form>
+      </section>
+      <section className="task-details-section" data-testid="task-dependencies-section">
+        <h3>Dependencies</h3>
+        <div className="dependency-groups">
+          <div className="dependency-group">
+            <h4>Blocked by</h4>
+            <ul className="dependency-list" data-testid="task-dependency-blocked-by-list">
+              {dependencies.blockedBy.length ? dependencies.blockedBy.map((dep) => (
+                <li key={dep.id} className={`dependency-item${dep.done ? ' is-done' : ''}`} data-testid="task-dependency-item">
+                  <span className={`dependency-status${dep.done ? ' is-done' : ''}`}>{dep.done ? '✓ Done' : dep.status}</span>
+                  <span className="dependency-title">{dep.title}</span>
+                  {dep.assigneeName && <span className="comment-meta">{dep.assigneeName}</span>}
+                  <button type="button" className="icon-button dependency-remove" aria-label={`Remove dependency on ${dep.title}`} data-testid="task-dependency-remove" onClick={() => removeDependency(dep)}>×</button>
+                </li>
+              )) : <li className="task-details-empty">Nothing blocks this task.</li>}
+            </ul>
+          </div>
+          <div className="dependency-group">
+            <h4>Blocking</h4>
+            <ul className="dependency-list" data-testid="task-dependency-blocking-list">
+              {dependencies.blocking.length ? dependencies.blocking.map((dep) => (
+                <li key={dep.id} className={`dependency-item${dep.done ? ' is-done' : ''}`} data-testid="task-dependency-item">
+                  <span className={`dependency-status${dep.done ? ' is-done' : ''}`}>{dep.done ? '✓ Done' : dep.status}</span>
+                  <span className="dependency-title">{dep.title}</span>
+                  {dep.assigneeName && <span className="comment-meta">{dep.assigneeName}</span>}
+                  <button type="button" className="icon-button dependency-remove" aria-label={`Remove dependency on ${dep.title}`} data-testid="task-dependency-remove" onClick={() => removeDependency(dep)}>×</button>
+                </li>
+              )) : <li className="task-details-empty">This task blocks nothing.</li>}
+            </ul>
+          </div>
+        </div>
+        <div className="dependency-add">
+          <input
+            type="text"
+            data-testid="task-dependency-search"
+            aria-label="Search tasks to add as a blocker"
+            placeholder="Blocked by… search for a task"
+            value={depQuery}
+            disabled={addingDependency}
+            onChange={handleDepQueryChange}
+            onKeyDown={handleDepKeyDown}
+            onFocus={() => setDepPickerOpen(true)}
+            onBlur={() => setDepPickerOpen(false)}
+          />
+          {depPickerOpen && depCandidates.length > 0 && (
+            // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: listbox semantics for screen readers; keyboard interaction lives in the search input's keydown handler (arrows/Enter/Escape keep focus there), so the picker itself is not a tab stop
+            <ul className="dependency-picker" role="listbox" data-testid="task-dependency-picker">
+              {depCandidates.map((candidate, index) => (
+                // biome-ignore lint/a11y/useFocusableInteractive: options are driven by the search input's keydown handler, not by focus; mouse/touch selection uses onPointerDown below
+                <li
+                  key={candidate.id}
+                  // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: option semantics pair with the listbox above; activation is pointer-based with keyboard parity via the input
+                  role="option"
+                  aria-selected={index === depPickerIndex}
+                  data-testid="task-dependency-candidate"
+                  className={index === depPickerIndex ? 'is-active' : ''}
+                  // preventDefault keeps focus (and the open picker) alive so the
+                  // click lands; onBlur alone would close before it fires.
+                  onPointerDown={(event) => { event.preventDefault(); addDependency(candidate); }}
+                >
+                  <span className="dependency-title">{candidate.title}</span>
+                  <span className="comment-meta">{candidate.status}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </section>
       <section className="task-details-section">
         <h3>Attachments</h3>

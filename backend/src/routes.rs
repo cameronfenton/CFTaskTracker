@@ -131,6 +131,14 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         .route("/api/tasks/{id}/activity", get(list_task_activity))
         .route("/api/tasks/{id}/subtasks", get(list_task_subtasks))
         .route(
+            "/api/tasks/{id}/dependencies",
+            get(list_task_dependencies).post(add_task_dependency),
+        )
+        .route(
+            "/api/tasks/{id}/dependencies/{dep_id}",
+            delete(delete_task_dependency),
+        )
+        .route(
             "/api/notifications",
             get(list_notifications).post(mark_all_notifications_read),
         )
@@ -365,6 +373,26 @@ mod tests {
         assert!(validated_wip_limits(&limits).is_err());
         limits.insert("Backlog".to_owned(), Some(100));
         assert!(validated_wip_limits(&limits).is_err());
+    }
+
+    #[test]
+    fn dependency_cycle_detection_catches_loops_in_both_directions() {
+        use super::would_create_cycle;
+        // Existing graph: A(1) blocks B(2), B(2) blocks C(3).
+        let edges = vec![(1, 2), (2, 3)];
+        // Adding C -> A closes the loop.
+        assert!(would_create_cycle(&edges, 3, 1));
+        // Adding B -> A closes it too (A is already blocked via B).
+        assert!(would_create_cycle(&edges, 2, 1));
+        // Adding A -> C is redundant but not a cycle.
+        assert!(!would_create_cycle(&edges, 1, 3));
+        // A fresh edge into the middle of the chain is fine.
+        assert!(!would_create_cycle(&edges, 4, 1));
+        assert!(!would_create_cycle(&edges, 1, 4));
+        // Self-dependency is always rejected.
+        assert!(would_create_cycle(&edges, 5, 5));
+        // Empty graph can never cycle (except self).
+        assert!(!would_create_cycle(&[], 1, 2));
     }
 
     #[test]
@@ -1899,6 +1927,8 @@ struct TaskView {
     subtask_done_count: i64,
     sprint_id: Option<i64>,
     rank: i32,
+    blocked_count: i64,
+    blocking_count: i64,
 }
 
 const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
@@ -1912,7 +1942,11 @@ const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '')
          (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id) AS subtask_count,
          (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = t.id AND c.status = 'Done Complete') AS subtask_done_count,
          t.sprint_id,
-         t.rank
+         t.rank,
+         (SELECT COUNT(*) FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_task_id
+           WHERE d.blocked_task_id = t.id AND b.status NOT IN ('Done Complete', 'Done Cancelled')) AS blocked_count,
+         (SELECT COUNT(*) FROM task_dependencies d JOIN tasks b ON b.id = d.blocked_task_id
+           WHERE d.blocker_task_id = t.id AND b.status NOT IN ('Done Complete', 'Done Cancelled')) AS blocking_count
          FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id";
 
 #[derive(Deserialize)]
@@ -2805,6 +2839,257 @@ async fn delete_task(
             }
         }
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct DependencyView {
+    id: i64,
+    task_id: i64,
+    title: String,
+    status: String,
+    assignee_name: Option<String>,
+    done: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskDependenciesView {
+    blocked_by: Vec<DependencyView>,
+    blocking: Vec<DependencyView>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DependencyCreate {
+    blocker_task_id: i64,
+}
+
+const DEPENDENCY_BLOCKED_BY_SQL: &str = "SELECT d.id, t.id AS task_id, t.title, t.status,
+         u.display_name AS assignee_name,
+         t.status IN ('Done Complete', 'Done Cancelled') AS done
+         FROM task_dependencies d
+         JOIN tasks t ON t.id = d.blocker_task_id
+         LEFT JOIN users u ON u.id = t.assignee_id
+         WHERE d.blocked_task_id = $1 ORDER BY d.id";
+
+const DEPENDENCY_BLOCKING_SQL: &str = "SELECT d.id, t.id AS task_id, t.title, t.status,
+         u.display_name AS assignee_name,
+         t.status IN ('Done Complete', 'Done Cancelled') AS done
+         FROM task_dependencies d
+         JOIN tasks t ON t.id = d.blocked_task_id
+         LEFT JOIN users u ON u.id = t.assignee_id
+         WHERE d.blocker_task_id = $1 ORDER BY d.id";
+
+/// Returns true when adding a `blocker -> blocked` edge would close a cycle in
+/// the dependency graph. A cycle exists only if `blocked` can already reach
+/// `blocker` by following existing edges (each edge is a (blocker, blocked)
+/// pair). Pure so it can be unit-tested without a database.
+fn would_create_cycle(edges: &[(i64, i64)], blocker: i64, blocked: i64) -> bool {
+    if blocker == blocked {
+        return true;
+    }
+    let mut stack = vec![blocked];
+    let mut visited: Vec<i64> = Vec::new();
+    while let Some(current) = stack.pop() {
+        if current == blocker {
+            return true;
+        }
+        if visited.contains(&current) {
+            continue;
+        }
+        visited.push(current);
+        for &(from, to) in edges {
+            if from == current {
+                stack.push(to);
+            }
+        }
+    }
+    false
+}
+
+async fn dependency_view(pool: &PgPool, task_id: i64) -> Result<TaskDependenciesView, ApiError> {
+    let blocked_by = sqlx::query_as::<_, DependencyView>(DEPENDENCY_BLOCKED_BY_SQL)
+        .bind(task_id)
+        .fetch_all(pool)
+        .await?;
+    let blocking = sqlx::query_as::<_, DependencyView>(DEPENDENCY_BLOCKING_SQL)
+        .bind(task_id)
+        .fetch_all(pool)
+        .await?;
+    Ok(TaskDependenciesView {
+        blocked_by,
+        blocking,
+    })
+}
+
+async fn list_task_dependencies(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<TaskDependenciesView>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    Ok(Json(dependency_view(&state.pool, task_id).await?))
+}
+
+async fn add_task_dependency(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<DependencyCreate>,
+) -> Result<(StatusCode, Json<TaskDependenciesView>), ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let task = get_task(&state.pool, task_id, workspace.id).await?;
+    if input.blocker_task_id == task_id {
+        return Err(ApiError::bad_request("A task cannot block itself."));
+    }
+    // Distinguish "no such task" from "task in another workspace" so the UI
+    // can give a precise message when the task picker finds something odd.
+    let blocker_workspace: Option<i64> =
+        sqlx::query_scalar("SELECT workspace_id FROM tasks WHERE id = $1")
+            .bind(input.blocker_task_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    match blocker_workspace {
+        None => return Err(ApiError::not_found("Blocker task not found.")),
+        Some(ws) if ws != workspace.id => {
+            return Err(ApiError::bad_request(
+                "The blocker task must be in the same workspace.",
+            ));
+        }
+        _ => {}
+    }
+    let blocker_title: String = sqlx::query_scalar("SELECT title FROM tasks WHERE id = $1")
+        .bind(input.blocker_task_id)
+        .fetch_one(&state.pool)
+        .await?;
+    let duplicate = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM task_dependencies WHERE blocker_task_id = $1 AND blocked_task_id = $2",
+    )
+    .bind(input.blocker_task_id)
+    .bind(task_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if duplicate.is_some() {
+        return Err(ApiError::bad_request("This dependency already exists."));
+    }
+    // Cycle check over the whole workspace graph: the new edge closes a loop
+    // only if the blocked task can already reach the blocker.
+    let edges: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT d.blocker_task_id, d.blocked_task_id FROM task_dependencies d
+         JOIN tasks t ON t.id = d.blocked_task_id
+         WHERE t.workspace_id = $1",
+    )
+    .bind(workspace.id)
+    .fetch_all(&state.pool)
+    .await?;
+    if would_create_cycle(&edges, input.blocker_task_id, task_id) {
+        return Err(ApiError::bad_request(
+            "Adding this dependency would create a cycle (a task cannot block, directly or indirectly, something that blocks it).",
+        ));
+    }
+    let mut transaction = state.pool.begin().await?;
+    sqlx::query("INSERT INTO task_dependencies (blocker_task_id, blocked_task_id) VALUES ($1, $2)")
+        .bind(input.blocker_task_id)
+        .bind(task_id)
+        .execute(&mut *transaction)
+        .await?;
+    let blocked_detail =
+        truncate_activity_text(&format!("is now blocked by \"{}\"", blocker_title), 1_000);
+    sqlx::query(
+        "INSERT INTO task_activity (task_id, workspace_id, actor_id, action, detail)
+         VALUES ($1, $2, $3, 'updated', $4)",
+    )
+    .bind(task_id)
+    .bind(workspace.id)
+    .bind(user.id)
+    .bind(blocked_detail)
+    .execute(&mut *transaction)
+    .await?;
+    let blocking_detail = truncate_activity_text(
+        &format!("\"{}\" is now blocked by this task", task.title),
+        1_000,
+    );
+    sqlx::query(
+        "INSERT INTO task_activity (task_id, workspace_id, actor_id, action, detail)
+         VALUES ($1, $2, $3, 'updated', $4)",
+    )
+    .bind(input.blocker_task_id)
+    .bind(workspace.id)
+    .bind(user.id)
+    .bind(blocking_detail)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(dependency_view(&state.pool, task_id).await?),
+    ))
+}
+
+async fn delete_task_dependency(
+    Path((task_id, dep_id)): Path<(i64, i64)>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    // Any workspace member may remove a dependency touching a task they can
+    // see; the row must connect the URL task to something in this workspace.
+    let dep: Option<(i64, i64, String, String)> = sqlx::query_as(
+        "SELECT d.blocker_task_id, d.blocked_task_id, b.title, t.title
+         FROM task_dependencies d
+         JOIN tasks b ON b.id = d.blocker_task_id
+         JOIN tasks t ON t.id = d.blocked_task_id
+         WHERE d.id = $1 AND (d.blocker_task_id = $2 OR d.blocked_task_id = $2)",
+    )
+    .bind(dep_id)
+    .bind(task_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((blocker_id, blocked_id, blocker_title, blocked_title)) = dep else {
+        return Err(ApiError::not_found("Dependency not found."));
+    };
+    let mut transaction = state.pool.begin().await?;
+    sqlx::query("DELETE FROM task_dependencies WHERE id = $1")
+        .bind(dep_id)
+        .execute(&mut *transaction)
+        .await?;
+    // Log the removal on both sides of the link.
+    let (this_id, this_detail) = if blocker_id == task_id {
+        (
+            blocked_id,
+            format!("\"{}\" is no longer blocked by this task", blocked_title),
+        )
+    } else {
+        (
+            blocker_id,
+            format!("is no longer blocked by \"{}\"", blocker_title),
+        )
+    };
+    let other_detail = if blocker_id == task_id {
+        format!("is no longer blocked by \"{}\"", blocker_title)
+    } else {
+        format!("\"{}\" is no longer blocked by this task", blocked_title)
+    };
+    for (logged_task_id, detail) in [(task_id, this_detail), (this_id, other_detail)] {
+        sqlx::query(
+            "INSERT INTO task_activity (task_id, workspace_id, actor_id, action, detail)
+             VALUES ($1, $2, $3, 'updated', $4)",
+        )
+        .bind(logged_task_id)
+        .bind(workspace.id)
+        .bind(user.id)
+        .bind(truncate_activity_text(&detail, 1_000))
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
