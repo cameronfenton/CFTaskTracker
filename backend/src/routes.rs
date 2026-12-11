@@ -139,6 +139,12 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
             delete(delete_task_dependency),
         )
         .route(
+            "/api/tasks/{id}/time-entries",
+            get(list_task_time_entries).post(create_task_time_entry),
+        )
+        .route("/api/time-entries/{entry_id}", delete(delete_time_entry))
+        .route("/api/me/time-entries", get(list_my_time_entries))
+        .route(
             "/api/notifications",
             get(list_notifications).post(mark_all_notifications_read),
         )
@@ -450,6 +456,38 @@ mod tests {
             mention_tokens("@first.last, @next_one+tag"),
             vec!["first.last".to_owned(), "next_one+tag".to_owned()]
         );
+    }
+
+    #[test]
+    fn time_entry_validation_rejects_bad_shapes_and_future_dates() {
+        use super::validate_entry_date;
+        let today = "2026-12-11";
+        // Today itself and any past date are fine.
+        assert!(validate_entry_date("2026-12-11", today).is_ok());
+        assert!(validate_entry_date("2024-02-29", today).is_ok());
+        // Future dates are rejected: v1 logs work that already happened.
+        assert!(validate_entry_date("2026-12-12", today).is_err());
+        // Shape problems.
+        assert!(validate_entry_date("2026-1-1", today).is_err());
+        assert!(validate_entry_date("26-12-11", today).is_err());
+        assert!(validate_entry_date("2026-13-01", today).is_err());
+        assert!(validate_entry_date("2026-12-00", today).is_err());
+        assert!(validate_entry_date("2026-12-32", today).is_err());
+        assert!(validate_entry_date("2026/12/11", today).is_err());
+        assert!(validate_entry_date("2026-12-11 ", today).is_err());
+        assert!(validate_entry_date("not-a-date", today).is_err());
+    }
+
+    #[test]
+    fn time_entry_delete_allows_author_or_workspace_admins() {
+        use super::can_delete_time_entry;
+        // The author may always delete their own entry.
+        assert!(can_delete_time_entry(7, 7, "member"));
+        // Admins and owners may delete anyone's entry.
+        assert!(can_delete_time_entry(7, 3, "admin"));
+        assert!(can_delete_time_entry(7, 3, "owner"));
+        // Plain members may not delete entries they did not write.
+        assert!(!can_delete_time_entry(7, 3, "member"));
     }
 }
 
@@ -1929,6 +1967,7 @@ struct TaskView {
     rank: i32,
     blocked_count: i64,
     blocking_count: i64,
+    total_minutes: i64,
 }
 
 const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '') AS description, t.status, t.priority, t.issue_type, t.due_date,
@@ -1946,7 +1985,8 @@ const TASK_SELECT_SQL: &str = "SELECT t.id, t.title, COALESCE(t.description, '')
          (SELECT COUNT(*) FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_task_id
            WHERE d.blocked_task_id = t.id AND b.status NOT IN ('Done Complete', 'Done Cancelled')) AS blocked_count,
          (SELECT COUNT(*) FROM task_dependencies d JOIN tasks b ON b.id = d.blocked_task_id
-           WHERE d.blocker_task_id = t.id AND b.status NOT IN ('Done Complete', 'Done Cancelled')) AS blocking_count
+           WHERE d.blocker_task_id = t.id AND b.status NOT IN ('Done Complete', 'Done Cancelled')) AS blocking_count,
+         (SELECT COALESCE(SUM(te.minutes), 0) FROM task_time_entries te WHERE te.task_id = t.id) AS total_minutes
          FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id";
 
 #[derive(Deserialize)]
@@ -3091,6 +3131,248 @@ async fn delete_task_dependency(
     }
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct TimeEntryView {
+    id: i64,
+    task_id: i64,
+    user_id: i64,
+    user_name: String,
+    user_avatar_url: Option<String>,
+    entry_date: String,
+    minutes: i32,
+    note: String,
+    created_at: String,
+}
+
+const TIME_ENTRY_SELECT_SQL: &str = "SELECT e.id, e.task_id, e.user_id, u.display_name AS user_name,
+         CASE WHEN u.avatar_stored_name IS NOT NULL THEN '/api/users/' || e.user_id || '/avatar' ELSE NULL END AS user_avatar_url,
+         e.entry_date, e.minutes, e.note, e.created_at
+         FROM task_time_entries e JOIN users u ON u.id = e.user_id";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TimeEntryCreate {
+    entry_date: Option<String>,
+    minutes: i32,
+    note: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskTimeEntriesView {
+    total_minutes: i64,
+    entries: Vec<TimeEntryView>,
+}
+
+/// Validates a time-entry date: `YYYY-MM-DD` (via the shared `is_iso_date`)
+/// and not after `today` (both are fixed-width UTC strings, so `>` compares
+/// chronologically). v1 logs work that already happened, so future dates are
+/// rejected. Pure so it can be unit-tested without a database.
+fn validate_entry_date(raw: &str, today: &str) -> Result<(), &'static str> {
+    if !is_iso_date(raw) {
+        return Err("Entry date must be a real YYYY-MM-DD calendar date.");
+    }
+    if raw > today {
+        return Err("Entry date cannot be in the future.");
+    }
+    Ok(())
+}
+
+/// Time entries can be removed by their author, or by a workspace
+/// admin/owner on the author's behalf. Pure so it can be unit-tested
+/// without a database.
+fn can_delete_time_entry(entry_user_id: i64, caller_user_id: i64, caller_role: &str) -> bool {
+    entry_user_id == caller_user_id || caller_role == "admin" || caller_role == "owner"
+}
+
+async fn list_task_time_entries(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<TaskTimeEntriesView>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    ensure_task_in_workspace(&state.pool, task_id, workspace.id).await?;
+    let entries = sqlx::query_as::<_, TimeEntryView>(&format!(
+        "{TIME_ENTRY_SELECT_SQL} WHERE e.task_id = $1 ORDER BY e.entry_date DESC, e.id DESC"
+    ))
+    .bind(task_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let total_minutes: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(minutes), 0) FROM task_time_entries WHERE task_id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(TaskTimeEntriesView {
+        total_minutes,
+        entries,
+    }))
+}
+
+async fn create_task_time_entry(
+    Path(task_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<TimeEntryCreate>,
+) -> Result<(StatusCode, Json<TimeEntryView>), ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    // Also validates that the task exists in the caller's workspace.
+    get_task(&state.pool, task_id, workspace.id).await?;
+    if !(1..=1440).contains(&input.minutes) {
+        return Err(ApiError::bad_request(
+            "Minutes must be between 1 and 1440 (one full day).",
+        ));
+    }
+    let note = input.note.unwrap_or_default();
+    if note.chars().count() > 500 {
+        return Err(ApiError::bad_request(
+            "Note must be at most 500 characters.",
+        ));
+    }
+    // "Today" comes from the database so every date decision uses the same
+    // UTC clock (the backend has no chrono dependency).
+    let today: String =
+        sqlx::query_scalar("SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD')")
+            .fetch_one(&state.pool)
+            .await?;
+    let entry_date = match input.entry_date {
+        Some(raw) => {
+            validate_entry_date(&raw, &today).map_err(ApiError::bad_request)?;
+            raw
+        }
+        None => today,
+    };
+    let entry_id: i64 = sqlx::query_scalar(
+        "INSERT INTO task_time_entries (task_id, user_id, entry_date, minutes, note)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(task_id)
+    .bind(user.id)
+    .bind(entry_date)
+    .bind(input.minutes)
+    .bind(note)
+    .fetch_one(&state.pool)
+    .await?;
+    let entry =
+        sqlx::query_as::<_, TimeEntryView>(&format!("{TIME_ENTRY_SELECT_SQL} WHERE e.id = $1"))
+            .bind(entry_id)
+            .fetch_one(&state.pool)
+            .await?;
+    Ok((StatusCode::CREATED, Json(entry)))
+}
+
+async fn delete_time_entry(
+    Path(entry_id): Path<i64>,
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, ApiError> {
+    // No X-Workspace-ID needed: the entry's task says which workspace to
+    // check membership against.
+    let entry: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT e.user_id, t.workspace_id FROM task_time_entries e
+         JOIN tasks t ON t.id = e.task_id WHERE e.id = $1",
+    )
+    .bind(entry_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((entry_user_id, task_workspace_id)) = entry else {
+        return Err(ApiError::not_found("Time entry not found."));
+    };
+    let workspace_id =
+        task_workspace_id.ok_or_else(|| ApiError::not_found("Time entry not found."))?;
+    let workspace = workspace_for_user(&state.pool, user.id, workspace_id).await?;
+    if !can_delete_time_entry(entry_user_id, user.id, &workspace.role) {
+        return Err(ApiError::forbidden(
+            "Only the entry's author or a workspace admin can delete a time entry.",
+        ));
+    }
+    sqlx::query("DELETE FROM task_time_entries WHERE id = $1")
+        .bind(entry_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct MyTimeEntryView {
+    id: i64,
+    task_id: i64,
+    task_title: String,
+    task_status: String,
+    entry_date: String,
+    minutes: i32,
+    note: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MyTimeQuery {
+    since: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MyTimeEntriesView {
+    total_minutes: i64,
+    entries: Vec<MyTimeEntryView>,
+}
+
+const MY_TIME_ENTRY_SELECT_SQL: &str =
+    "SELECT e.id, e.task_id, t.title AS task_title, t.status AS task_status,
+         e.entry_date, e.minutes, e.note
+         FROM task_time_entries e JOIN tasks t ON t.id = e.task_id";
+
+/// The caller's own time entries in the selected workspace, newest first.
+/// Optional `?since=YYYY-MM-DD` filters by entry date (used by the My Work
+/// "logged this week" tile); without it, everything is returned.
+async fn list_my_time_entries(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MyTimeQuery>,
+) -> Result<Json<MyTimeEntriesView>, ApiError> {
+    let workspace = workspace_from_header(&state.pool, user.id, &headers).await?;
+    let since = match &query.since {
+        Some(raw) if !is_iso_date(raw) => {
+            return Err(ApiError::bad_request(
+                "The since parameter must be a YYYY-MM-DD date.",
+            ));
+        }
+        // An effectively-zero lower bound keeps a single query path; ISO
+        // dates compare chronologically as strings, so it matches everything.
+        other => other.clone().unwrap_or_else(|| "0001-01-01".to_owned()),
+    };
+    let entries = sqlx::query_as::<_, MyTimeEntryView>(&format!(
+        "{MY_TIME_ENTRY_SELECT_SQL}
+         WHERE t.workspace_id = $1 AND e.user_id = $2 AND e.entry_date >= $3
+         ORDER BY e.entry_date DESC, e.id DESC"
+    ))
+    .bind(workspace.id)
+    .bind(user.id)
+    .bind(&since)
+    .fetch_all(&state.pool)
+    .await?;
+    let total_minutes: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(e.minutes), 0) FROM task_time_entries e
+         JOIN tasks t ON t.id = e.task_id
+         WHERE t.workspace_id = $1 AND e.user_id = $2 AND e.entry_date >= $3",
+    )
+    .bind(workspace.id)
+    .bind(user.id)
+    .bind(&since)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(MyTimeEntriesView {
+        total_minutes,
+        entries,
+    }))
 }
 
 #[derive(Serialize, FromRow)]
