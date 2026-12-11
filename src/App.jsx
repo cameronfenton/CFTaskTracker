@@ -370,10 +370,25 @@ export default function App() {
   // directly above (null = end of the target column). Optimistic — the moved
   // task and the whole target column get fresh ranks in state immediately; a
   // failed request restores the pre-drag snapshot.
+  // Position PUTs are serialized through a promise chain: two rapid moves in a
+  // row (Ctrl+arrows on the keyboard, or quick successive drags) would
+  // otherwise overlap server-side, and the second request's `beforeId`
+  // validation can run before the first move's column change commits — the
+  // server then rejects it (the card is not in the target column yet) and the
+  // move is rolled back. The optimistic state update stays immediate; only the
+  // request is queued.
+  const reorderQueueRef = useRef(Promise.resolve());
   const reorderTask = async (task, { status, beforeId }) => {
     const previousTasks = tasks;
     setTasks((current) => {
-      const column = current.filter((item) => item.status === status && item.id !== task.id);
+      // Display order is (rank, id) — the same comparator KanbanBoard sorts by.
+      // `beforeId` names a card by its on-screen position, so it must be
+      // resolved against that order; filtering the raw state array leaves the
+      // column in fetch order and lands the card at the wrong slot whenever
+      // the two diverge (e.g. after earlier reorders moved ranks around).
+      const column = current
+        .filter((item) => item.status === status && item.id !== task.id)
+        .sort((a, b) => ((a.rank ?? 0) - (b.rank ?? 0)) || ((a.id ?? 0) - (b.id ?? 0)));
       let index = column.length;
       if (beforeId != null) {
         const position = column.findIndex((item) => item.id === beforeId);
@@ -383,10 +398,14 @@ export default function App() {
       const rankById = new Map(column.map((item, position) => [item.id, position + 1]));
       return current.map((item) => (rankById.has(item.id) ? { ...item, status, rank: rankById.get(item.id) } : item));
     });
+    const send = () => apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/position`, {
+      workspaceId, method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status, beforeId: beforeId ?? null }),
+    });
+    const request = reorderQueueRef.current.then(send, send);
+    // Keep the chain alive regardless of this request's outcome.
+    reorderQueueRef.current = request.then(() => undefined, () => undefined);
     try {
-      await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/position`, {
-        workspaceId, method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status, beforeId: beforeId ?? null }),
-      });
+      await request;
     } catch (error) {
       setTasks(previousTasks);
       notify(error.message || 'Could not move task.', 'error');
