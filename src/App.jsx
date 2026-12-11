@@ -25,6 +25,7 @@ const bugReportUrl = `${GITHUB_REPOSITORY_URL}/issues/new?template=bug_report.md
 const priorities = ['Lowest', 'Low', 'Medium', 'High', 'Highest', 'Urgent'];
 const issueTypes = ['Task', 'Bug', 'Story', 'Epic'];
 const sortLabels = { dueDate: 'Due date', priority: 'Priority', created: 'Date created', title: 'Title' };
+const NOTIFICATION_KINDS = [['assignment', 'assignments'], ['comment', 'comments'], ['mention', 'mentions']];
 // Local-date string: toISOString() is UTC and would be off by one near midnight.
 const localDateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 // YYYY-MM-DD strings compare lexicographically, so < is a safe date test.
@@ -110,6 +111,7 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationSettings, setNotificationSettings] = useState(null);
   // Theme mode: 'auto' follows the OS prefers-color-scheme; 'light'/'dark' are
   // manual overrides persisted across reloads. Unknown/absent stored values
   // fall back to auto so new installs match the system.
@@ -142,6 +144,7 @@ export default function App() {
   });
   const loadSequence = useRef(0);
   const inviteHandled = useRef(false);
+  const notificationMenuRef = useRef(null);
   const inviteToken = useMemo(() => new URLSearchParams(window.location.search).get('invite') || '', []);
   const resetToken = useMemo(() => new URLSearchParams(window.location.search).get('reset') || '', []);
 
@@ -212,26 +215,51 @@ export default function App() {
     } catch { /* Notification polling is best-effort. */ }
   }, []);
 
+  // The SSE stream replaces the old 60s poll: the server pushes a wake-up
+  // event on every new notification and every 15s keep-alive ping, and each
+  // event triggers a list refetch so the panel stays exact.
   useEffect(() => {
     if (authStatus !== 'signedIn') return undefined;
     loadNotifications();
-    const timer = window.setInterval(loadNotifications, 60_000);
-    return () => window.clearInterval(timer);
+    const source = new EventSource(`${API_BASE}/api/notifications/stream`, { withCredentials: true });
+    source.addEventListener('notification', () => { loadNotifications(); });
+    return () => source.close();
   }, [authStatus, loadNotifications]);
-
-  const markNotificationRead = useCallback(async (notificationId) => {
-    try {
-      await apiFetch(`/api/notifications/${encodeURIComponent(notificationId)}/read`, { method: 'POST' });
-      await loadNotifications();
-    } catch { /* Best-effort; the next poll will resync. */ }
-  }, [loadNotifications]);
 
   const markAllNotificationsRead = useCallback(async () => {
     try {
       await apiFetch('/api/notifications', { method: 'POST' });
       await loadNotifications();
-    } catch { /* Best-effort; the next poll will resync. */ }
+    } catch { /* Best-effort; the next stream event will resync. */ }
   }, [loadNotifications]);
+
+  useEffect(() => {
+    if (authStatus !== 'signedIn') { setNotificationSettings(null); return undefined; }
+    let cancelled = false;
+    apiFetch('/api/notifications/settings')
+      .then((data) => { if (!cancelled) setNotificationSettings(data.settings || null); })
+      .catch(() => { /* Per-kind settings are a nicety; the panel works without them. */ });
+    return () => { cancelled = true; };
+  }, [authStatus]);
+
+  // Optimistic toggle: flip the local state, send the merged change, then
+  // resync from the server's answer so concurrent updates converge.
+  const toggleNotificationKind = useCallback(async (kind) => {
+    const current = notificationSettings?.[kind] ?? true;
+    const next = !current;
+    setNotificationSettings((prev) => ({ ...(prev || {}), [kind]: next }));
+    try {
+      const data = await apiFetch('/api/notifications/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings: { [kind]: next } }),
+      });
+      if (data?.settings) setNotificationSettings(data.settings);
+    } catch (error) {
+      setNotificationSettings((prev) => ({ ...(prev || {}), [kind]: current }));
+      notify(error?.message || 'Could not update notification settings.', 'error');
+    }
+  }, [notificationSettings, notify]);
 
   const loadTasks = useCallback(async (append = false, cursor = null) => {
     if (!workspaceId) return;
@@ -351,6 +379,22 @@ export default function App() {
   const openTaskHub = useCallback((task, options = {}) => {
     setOpenTask({ task, focusComment: Boolean(options.focusComment) });
   }, []);
+
+  // Clicking a notification deep-links to its task: close the menu, mark the
+  // notification read (best-effort), fetch the task, and open the hub.
+  const openNotification = useCallback(async (notification) => {
+    if (notificationMenuRef.current) notificationMenuRef.current.open = false;
+    try {
+      await apiFetch(`/api/notifications/${encodeURIComponent(notification.id)}/read`, { method: 'POST' });
+      loadNotifications();
+    } catch { /* Best-effort; unread count resyncs on the next stream event. */ }
+    try {
+      const task = await apiFetch(`/api/tasks/${encodeURIComponent(notification.taskId)}`, { workspaceId });
+      openTaskHub(task);
+    } catch (error) {
+      notify(error?.message || 'Could not open the task for that notification.', 'error');
+    }
+  }, [workspaceId, openTaskHub, notify, loadNotifications]);
 
   const createTask = async (newTask) => {
     const payload = { ...newTask, ...(selectedProject ? { projectId: selectedProject } : {}) };
@@ -681,7 +725,7 @@ export default function App() {
           <button type="button" className="button button-quiet sprints-button" data-testid="sprints-button" onClick={() => setShowSprints(true)}>Sprints</button>
           <button type="button" className="button button-quiet team-button" onClick={() => setShowTeam(true)}>People</button>
           <button className="button button-quiet theme-toggle" type="button" data-testid="theme-toggle" title={`Switch to ${nextThemeLabel}`} aria-label={`Switch to ${nextThemeLabel}`} aria-pressed={effectiveTheme === 'dark'} onClick={() => setTheme(nextTheme)}><span aria-hidden="true">{nextTheme === 'dark' ? '☾' : nextTheme === 'light' ? '☀' : '◐'}</span></button>
-          <details className="notification-menu" data-testid="notification-menu">
+          <details className="notification-menu" data-testid="notification-menu" ref={notificationMenuRef}>
             <summary className="icon-button notification-bell" data-testid="notification-bell" aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}>
               <span aria-hidden="true">🔔</span>
               {unreadCount > 0 && <span className="notification-badge" data-testid="notification-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>}
@@ -694,11 +738,21 @@ export default function App() {
               <ul className="notification-list" data-testid="notification-list">
                 {notifications.length ? notifications.map((notification) => (
                   <li key={notification.id} className={notification.readAt ? 'is-read' : 'is-unread'} data-testid="notification-item">
-                    <button type="button" className="notification-summary" data-testid={`notification-read-${notification.id}`} onClick={() => markNotificationRead(notification.id)}>{notification.summary}</button>
+                    <button type="button" className="notification-summary" data-testid={`notification-read-${notification.id}`} onClick={() => openNotification(notification)}>{notification.summary}</button>
                     <span className="notification-time">{formatNotificationTime(notification.createdAt)}</span>
                   </li>
                 )) : <li className="notification-empty">No notifications yet.</li>}
               </ul>
+              {notificationSettings && (
+                <div className="notification-settings" data-testid="notification-settings">
+                  {NOTIFICATION_KINDS.map(([kind, label]) => (
+                    <label key={kind} className="notification-setting">
+                      <input type="checkbox" data-testid={`notification-setting-${kind}`} checked={notificationSettings[kind] ?? true} onChange={() => toggleNotificationKind(kind)} />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              )}
             </div>
           </details>
           <button type="button" className="user-chip" data-testid="user-chip" title={user.email} aria-label={`Edit profile for ${user.name}`} onClick={() => setShowProfile(true)}><Avatar name={user.name} src={user.avatarUrl ? `${user.avatarUrl}?v=${avatarNonce}` : null} className="user-avatar" /><span className="user-name">{user.name}</span></button>

@@ -11,6 +11,7 @@ argon2 = "0.5"
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
 dotenvy = "0.15"
+futures-core = "0.3"
 hex = "0.4"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
@@ -20,6 +21,7 @@ scrypt = "0.12"
 sqlx = { version = "0.8", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio-rustls", "sqlite"] }
 subtle = "2.6"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time", "fs", "io-util"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

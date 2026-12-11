@@ -1,6 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
+    convert::Infallible,
     net::SocketAddr,
+    time::Duration,
 };
 
 use anyhow::Context;
@@ -9,21 +11,29 @@ use axum::{
     extract::{ConnectInfo, Extension, Multipart, Path, Query, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::{delete, get, patch, post, put},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_core::Stream;
 use rand::RngCore;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::{FromRow, PgPool};
+use tokio_stream::{
+    StreamExt,
+    wrappers::{BroadcastStream, errors::BroadcastStreamRecvError},
+};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 
 use crate::{
     auth::{self, AuthUser, INVITE_TTL_MS, UserRecord},
     error::ApiError,
     profiles,
-    state::AppState,
+    state::{AppState, NotificationEvent},
 };
 
 pub fn router(state: AppState) -> anyhow::Result<Router> {
@@ -123,6 +133,11 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         .route(
             "/api/notifications",
             get(list_notifications).post(mark_all_notifications_read),
+        )
+        .route("/api/notifications/stream", get(stream_notifications))
+        .route(
+            "/api/notifications/settings",
+            get(get_notification_settings).put(update_notification_settings),
         )
         .route("/api/notifications/{id}/read", post(mark_notification_read))
         .route("/api/export/tasks", get(export_tasks))
@@ -2273,7 +2288,7 @@ async fn create_task(
     .await?;
     if let Some((assignee_id, summary)) = assignment_notification {
         push_notification(
-            &state.pool,
+            &state,
             assignee_id,
             user.id,
             workspace.id,
@@ -2540,7 +2555,7 @@ async fn update_task(
     transaction.commit().await?;
     if let Some((new_assignee, summary)) = assignment_notification {
         push_notification(
-            &state.pool,
+            &state,
             new_assignee,
             user.id,
             workspace.id,
@@ -2929,7 +2944,7 @@ async fn create_task_comment(
                 .any(|token| name_words.iter().any(|word| word == token) || local_part == *token);
             if mentioned {
                 push_notification(
-                    &state.pool,
+                    &state,
                     member_id,
                     user.id,
                     workspace.id,
@@ -2943,7 +2958,7 @@ async fn create_task_comment(
                 .await;
             } else if Some(member_id) == task_assignee {
                 push_notification(
-                    &state.pool,
+                    &state,
                     member_id,
                     user.id,
                     workspace.id,
@@ -3475,10 +3490,12 @@ struct NotificationList {
     unread_count: i64,
 }
 
-/// Stores one notification; delivery is best-effort and never fails the
-/// originating request (a lost notification must not block a comment).
+/// Stores one notification and pushes it to the recipient's live SSE streams.
+/// Delivery is best-effort and never fails the originating request (a lost
+/// notification must not block a comment). Kinds the recipient disabled in
+/// their notification settings are skipped before the INSERT.
 async fn push_notification(
-    pool: &PgPool,
+    state: &AppState,
     user_id: i64,
     actor_id: i64,
     workspace_id: i64,
@@ -3486,9 +3503,13 @@ async fn push_notification(
     kind: &str,
     summary: &str,
 ) {
-    if let Err(error) = sqlx::query(
+    if !notification_kind_enabled(state, user_id, kind).await {
+        return;
+    }
+    match sqlx::query_as::<_, NotificationView>(
         "INSERT INTO notifications (user_id, actor_id, workspace_id, task_id, kind, summary)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, kind, summary, task_id, read_at, created_at",
     )
     .bind(user_id)
     .bind(actor_id)
@@ -3496,10 +3517,42 @@ async fn push_notification(
     .bind(task_id)
     .bind(kind)
     .bind(summary)
-    .execute(pool)
+    .fetch_one(&state.pool)
     .await
     {
-        tracing::warn!(error = %error, kind, "notification could not be stored");
+        Ok(notification) => {
+            // No subscribers (or a full queue) just means nobody is listening
+            // live — the stored row is still picked up by the next fetch.
+            let _ = state.notifications.send(NotificationEvent {
+                user_id,
+                id: notification.id,
+                kind: notification.kind,
+                summary: notification.summary,
+                task_id: notification.task_id,
+                created_at: notification.created_at,
+            });
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, kind, "notification could not be stored");
+        }
+    }
+}
+
+/// False only when the recipient explicitly disabled this kind; a missing
+/// key, null, or an unreadable settings row all read as enabled.
+async fn notification_kind_enabled(state: &AppState, user_id: i64, kind: &str) -> bool {
+    match sqlx::query_scalar::<_, String>(
+        "SELECT notification_settings::text FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(Some(raw)) => serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|settings| settings.get(kind).and_then(Value::as_bool))
+            .unwrap_or(true),
+        Ok(None) | Err(_) => true,
     }
 }
 
@@ -3581,6 +3634,115 @@ async fn mark_notification_read(
         return Err(ApiError::not_found("Notification not found."));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Live notification stream (SSE), replacing the frontend's 60s poll. Every
+/// event is a wake-up signal — the client refetches the list on any
+/// `notification` event — so a lagged receiver still resyncs via a bare
+/// refresh ping, and the keep-alive keeps proxies from closing the stream.
+async fn stream_notifications(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let user_id = user.id;
+    let receiver = state.subscribe_notifications();
+    let stream = BroadcastStream::new(receiver).filter_map(move |received| {
+        match received {
+            Ok(event) if event.user_id == user_id => Some(Ok(Event::default()
+                .event("notification")
+                .json_data(&event)
+                .unwrap_or_default())),
+            Ok(_) => None,
+            // A lagged receiver missed events but still resyncs via the
+            // refresh ping; a closed channel simply ends the stream.
+            Err(BroadcastStreamRecvError::Lagged(_)) => Some(Ok(Event::default()
+                .event("notification")
+                .data(r#"{"refresh":true}"#))),
+        }
+    });
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    )
+}
+
+const NOTIFICATION_KINDS: [&str; 3] = ["assignment", "comment", "mention"];
+
+/// Current per-kind settings for a user: every kind starts enabled and
+/// stored boolean values overlay them (missing keys stay enabled).
+async fn load_notification_settings(pool: &PgPool, user_id: i64) -> Result<Value, ApiError> {
+    let mut settings = json!({
+        "assignment": true,
+        "comment": true,
+        "mention": true,
+    });
+    let raw = sqlx::query_scalar::<_, String>(
+        "SELECT notification_settings::text FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(raw) = raw {
+        if let Some(stored) = serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+        {
+            if let Some(target) = settings.as_object_mut() {
+                for (kind, value) in stored {
+                    if NOTIFICATION_KINDS.contains(&kind.as_str()) {
+                        target.insert(kind, value);
+                    }
+                }
+            }
+        }
+    }
+    Ok(settings)
+}
+
+async fn get_notification_settings(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({
+        "settings": load_notification_settings(&state.pool, user.id).await?,
+    })))
+}
+
+#[derive(Deserialize)]
+struct UpdateNotificationSettings {
+    settings: HashMap<String, bool>,
+}
+
+async fn update_notification_settings(
+    Extension(user): Extension<AuthUser>,
+    State(state): State<AppState>,
+    Json(body): Json<UpdateNotificationSettings>,
+) -> Result<Json<Value>, ApiError> {
+    if body
+        .settings
+        .keys()
+        .any(|kind| !NOTIFICATION_KINDS.contains(&kind.as_str()))
+    {
+        return Err(ApiError::bad_request("Unknown notification kind."));
+    }
+    let mut merged = load_notification_settings(&state.pool, user.id).await?;
+    if let (Some(target), Some(incoming)) = (
+        merged.as_object_mut(),
+        serde_json::to_value(&body.settings)
+            .ok()
+            .and_then(|value| value.as_object().cloned()),
+    ) {
+        for (kind, value) in incoming {
+            target.insert(kind, value);
+        }
+    }
+    sqlx::query("UPDATE users SET notification_settings = $1::jsonb WHERE id = $2")
+        .bind(merged.to_string())
+        .bind(user.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "settings": merged })))
 }
 
 #[derive(Serialize, FromRow)]

@@ -136,6 +136,9 @@
 .app-shell.theme-dark .notification-list li { border-color: var(--line); background: var(--input-surface); }
 .app-shell.theme-dark .notification-summary { color: var(--body-muted); }
 .app-shell.theme-dark .notification-list li.is-read .notification-summary { color: var(--muted); }
+.notification-settings { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 8px; border-top: 1px solid var(--line); }
+.notification-setting { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; cursor: pointer; }
+.notification-setting input { margin: 0; accent-color: var(--accent); }
 .auth-loading { color: var(--muted); font-size: 14px; }
 /* The chip is a button (opens the profile modal), so it needs a full reset:
    buttons do not inherit font, and the default border/background must go. */
