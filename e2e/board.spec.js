@@ -194,6 +194,54 @@ test('sets a WIP limit per column and warns when the column is over it', async (
   await expect(freshChip).not.toHaveClass(/is-over-limit/);
 });
 
+test('moves cards with the keyboard: arrows rove focus and Ctrl+arrows move cards', async ({ page }) => {
+  const cardFor = (name) => page.locator('[data-testid="task-card"]').filter({ hasText: `${ORDER_PREFIX} ${name}` });
+  const announcer = page.locator('[data-testid="board-announcer"]');
+  const focusedCardId = () => page.evaluate(() => document.activeElement?.getAttribute('data-task-id') ?? null);
+
+  const zetaId = await cardFor('Zeta').getAttribute('data-task-id');
+  const midId = await cardFor('Mid').getAttribute('data-task-id');
+  await cardFor('Zeta').focus();
+  expect(await focusedCardId()).toBe(zetaId);
+
+  // Plain ArrowDown roves focus to the next card in the column.
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(() => focusedCardId()).toBe(midId);
+
+  // Ctrl+ArrowRight relocates the focused card to the neighbouring column...
+  await page.keyboard.press('Control+ArrowRight');
+  await expect(announcer).toContainText('moved to Waiting for Development');
+  await expect(page.locator(`[data-testid="kanban-column"] [data-task-id="${midId}"] .task-status-dropdown`)).toHaveValue('Waiting for Development');
+  expect(await fixtureOrder(page)).toEqual(['Zeta', 'Alpha']);
+  // ...focus follows the card into its new column (poll: the refocus effect
+  // runs after the optimistic reorder re-renders the board).
+  await expect.poll(() => focusedCardId()).toBe(midId);
+
+  // Ctrl+ArrowLeft moves it back, appended to the end of the column.
+  await page.keyboard.press('Control+ArrowLeft');
+  await expect(announcer).toContainText('moved to Backlog');
+  expect(await fixtureOrder(page)).toEqual(['Zeta', 'Alpha', 'Mid']);
+
+  // Ctrl+ArrowDown reorders within the column: Zeta swaps with its neighbour
+  // Alpha (manual sort order is the default view).
+  await cardFor('Zeta').focus();
+  await page.keyboard.press('Control+ArrowDown');
+  await expect(announcer).toContainText('moved down');
+  expect(await fixtureOrder(page)).toEqual(['Alpha', 'Zeta', 'Mid']);
+
+  // Sorted views refuse in-column moves (same rule as pointer drags).
+  await page.locator('.sort-select').selectOption('title');
+  await cardFor('Alpha').focus();
+  await page.keyboard.press('Control+ArrowDown');
+  await expect(announcer).toContainText('manual sort order');
+  await page.locator('.sort-select').selectOption('none');
+
+  // The reorder survives a reload (ranks renumbered server-side).
+  await page.reload();
+  await page.waitForSelector('[data-testid="task-board"]');
+  expect(await fixtureOrder(page)).toEqual(['Alpha', 'Zeta', 'Mid']);
+});
+
 test('collapses a column into a strip and remembers the choice', async ({ page }) => {
   const firstColumn = () => page.locator('[data-testid="kanban-column"]').nth(0);
   const toggle = firstColumn().locator('[data-testid="column-collapse"]');
